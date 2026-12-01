@@ -184,6 +184,13 @@ collections:
     radarr_add_missing: true
     sync_mode: sync
 
+  December to Dismember:
+    sort_title: "!01_december_to_dismember"
+    letterboxd_list: https://letterboxd.com/thisnames2long/list/december-to-dismember-2026/
+    file_poster: /config/movies/assets/december-to-dismember.png
+    radarr_add_missing: true
+    sync_mode: sync
+
   Occult:
     sort_title: "!030_occult"
     letterboxd_list: https://letterboxd.com/airtown/list/occult/
