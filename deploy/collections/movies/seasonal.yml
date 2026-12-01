@@ -97,6 +97,12 @@ collections:
       - https://letterboxd.com/ryukiation/list/christmas/
     text_file: /config/movies/generated/christmas-1.txt
     url_poster: https://raw.githubusercontent.com/Kometa-Team/Default-Images/master/seasonal/christmas.jpg
+  December to Dismember:
+    sort_title: "!01_december_to_dismember"
+    sync_mode: sync
+    radarr_add_missing: true
+    letterboxd_list: https://letterboxd.com/thisnames2long/list/december-to-dismember-2026/
+    file_poster: /config/movies/assets/december-to-dismember.png
 
 metadata:
   🎅 Christmas Movies:
