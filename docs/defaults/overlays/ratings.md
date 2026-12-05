@@ -5,23 +5,38 @@ hide:
 {%
     include-markdown "./../../templates/defaults/base/overlays/header.md"
     replace='{
-        "OVERLAY_NAME": "Ratings", 
-        "CODE_NAME": "ratings",
-        "OVERLAY_LEVEL": "Movie, Show, Episode",
-        "DESCRIPTION": "an overlay based on ratings from various sources including IMDb, TMDb, Floppy, MDBList, OMDb, AniDB, MAL, Serializd, and Rotten Tomatoes on each item within your library"
-    }'
-    replace-tags='{"title-sub": "**Please read [Kometa Ratings Explained](../../kometa/guides/ratings.md) for more understanding on how Kometa interacts with ratings.**"}'
+    "OVERLAY_NAME": "Ratings",
+    "CODE_NAME": "ratings",
+    "OVERLAY_LEVEL": "Movie, Show, Episode",
+    "DESCRIPTION": "an overlay based on ratings from various sources including IMDb, TMDb, Floppy, MDBList, OMDb, AniDB, MAL, Serializd, and Rotten Tomatoes on each item within your library",
+    "OVERLAY_LABEL": "ratings"
+}'
+    replace-tags='{"title-sub": "**Please read [Kometa Ratings Explained](../../../../kometa/guides/ratings.md) for more understanding on how Kometa interacts with ratings.**"}'
     end='<!--rec-sub-->'
 %}
 
 Requirements: Template Variables must be configured, otherwise this file will not apply any overlays.
 
+Top badges selected by chart or certification lists also require an available rating from the configured source. List membership alone does not supply the number printed on the badge; items missing that rating are skipped.
+
 Recommendations: If you use `rating1: critic`, `rating2: audience`, or `rating3: user`, use the [Mass Metadata Update Library Operation](../../config/operations.md#mass-metadata-update) to populate Plex's rating slots from your preferred source. Fetched sources do not require this step.
+
+Silo libraries can use native stored ratings without external provider lookups:
+
+| Source option | Stored value |
+|:--------------|:-------------|
+| `silo_imdb` | IMDb |
+| `silo_tmdb` | TMDb |
+| `silo_tomatoes` | Rotten Tomatoes critics |
+| `silo_tomatoesaudience` | Rotten Tomatoes audience |
+| `silo_user` | Active Silo profile's personal rating |
+
+For example, replace `rating3: plex_imdb` with `rating3: silo_imdb`. Provider icons and percentage formatting follow the corresponding `plex_` options. Text overlays and value filters use the full names, such as `silo_imdb_rating`. Values are normalized to 0–10: Rotten Tomatoes percentages are divided by 10, and Silo's 1–5 user stars are multiplied by 2. Native values are read once per item per run; missing, hidden, or invalid ratings are skipped rather than fetched from another service.
 
 `serializd` fetches Serializd's community rating directly and is available only for show- and episode-level overlays. It requires [Serializd authentication](../../config/serializd.md).
 
 {% 
-    include-markdown "./../../templates/defaults/base/mid.md" 
+    include-markdown "./../../templates/defaults/base/mid.md"
     replace='{"CODE_NAME": "ratings", "collection_files": "overlay_files", "collections:": "overlays:"}' 
     include-tags='all|ratings|movie|show|episode' 
 %}
@@ -107,7 +122,7 @@ Recommendations: If you use `rating1: critic`, `rating2: audience`, or `rating3:
     {% include-markdown "./../../templates/variable_list.md"
        include-tags="sup1"
        rewrite-relative-urls=false
-    %}
+    replace='{"[`key`](#collection_section)": "`key`"}' %}
 
 {% include-markdown "./../../templates/defaults/base/overlays/shared.md" replace='{"CODE_NAME": "ratings"}'
     replace-tags='{
@@ -118,6 +133,5 @@ Recommendations: If you use `rating1: critic`, `rating2: audience`, or `rating3:
 
 {% include-markdown "./../../templates/defaults/base/values.md" rewrite-relative-urls=false %}
 
-    === "Ratings Overlays"
-    
-        The Ratings overlays use the [`plex_search` Builder](../../files/builders/plex/search.md) on ratings as set on items in Plex.
+
+    The Ratings overlays use the [`plex_search` Builder](../../files/builders/plex/search.md) on ratings as set on items in Plex.

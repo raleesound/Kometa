@@ -43,9 +43,20 @@ rating_sources = [
     "plex_tomatoes_rating",
     "plex_tomatoesaudience_rating",
     "serializd_rating",
+    "silo_imdb_rating",
+    "silo_tmdb_rating",
+    "silo_tomatoes_rating",
+    "silo_tomatoesaudience_rating",
+    "silo_user_rating",
+    "jellyfin_community_rating",
+    "jellyfin_audience_rating",
+    "jellyfin_critic_rating",
+    "jellyfin_user_rating",
+    "emby_community_rating",
+    "emby_audience_rating",
+    "emby_critic_rating",
+    "emby_user_rating",
     "tmdb_rating",
-    "trakt_rating",
-    "trakt_user_rating",
 ]
 float_vars = ["audience_rating", "critic_rating", "user_rating"] + rating_sources
 int_vars = ["runtime", "total_runtime", "season_number", "episode_number", "episode_count", "versions"]
@@ -54,6 +65,19 @@ types_for_var = {
     "movie_show_season_episode_artist_album": ["runtime", "title", "user_rating"],
     "movie_show_episode_album": ["critic_rating", "originally_available"],
     "movie_show_season_episode": [
+        "jellyfin_community_rating",
+        "jellyfin_audience_rating",
+        "jellyfin_critic_rating",
+        "jellyfin_user_rating",
+        "emby_community_rating",
+        "emby_audience_rating",
+        "emby_critic_rating",
+        "emby_user_rating",
+        "silo_imdb_rating",
+        "silo_tmdb_rating",
+        "silo_tomatoes_rating",
+        "silo_tomatoesaudience_rating",
+        "silo_user_rating",
         "imdb_rating",
         "mdb_average_rating",
         "mdb_imdb_rating",
@@ -75,10 +99,9 @@ types_for_var = {
         "plex_tmdb_rating",
         "plex_tomatoes_rating",
         "plex_tomatoesaudience_rating",
-        "trakt_rating",
     ],
     "show_episode": ["serializd_rating"],
-    "movie_show_season": ["original_title", "trakt_user_rating"],
+    "movie_show_season": ["original_title"],
     "show_season_artist_album": ["total_runtime"],
     "movie_show_episode": ["audience_rating", "content_rating", "floppy_rating"],
     "movie_show": ["anidb_average_rating", "anidb_rating", "anidb_score_rating", "mal_rating", "edition"],
@@ -128,9 +151,9 @@ def get_text_variables(text, level):
 
 
 def get_canvas_size(item):
-    if isinstance(item, Episode):
+    if isinstance(item, Episode) or getattr(item, "type", None) == "episode":
         return landscape_dim
-    elif isinstance(item, Album):
+    elif isinstance(item, Album) or getattr(item, "type", None) == "album":
         return square_dim
     else:
         return portrait_dim
@@ -178,6 +201,8 @@ class Overlay:
         if "name" not in self.data or not self.data["name"]:
             raise OverlayError("Overlay Error: Overlays must have the 'name' attribute")
         self.name = str(self.data["name"])
+        if re.search(r"<<trakt_(user_)?rating", self.name):
+            raise OverlayError(f"Overlay Error: {util.TRAKT_REMOVAL_MESSAGE}")
 
         self.prefix = f"Overlay File ({self.overlay_file.file_num}) "
 
@@ -294,7 +319,7 @@ class Overlay:
                 if not os.path.exists(font) and os.path.exists(os.path.join(code_base, font)):
                     font = os.path.join(code_base, font)
                 if not os.path.exists(font):
-                    kometa_fonts = os.listdir(font_base)
+                    kometa_fonts = [f for f in os.listdir(font_base) if os.path.isfile(os.path.join(font_base, f))]
                     fonts = util.get_system_fonts() + kometa_fonts
                     if font not in fonts:
                         raise OverlayError(f"Overlay Error: Overlay font '{os.path.abspath(font)}' not found. Available fonts: {', '.join(fonts)}")
@@ -572,10 +597,4 @@ class Overlay:
         return get_cord(ho, canvas_box[0], box[0], ha), get_cord(vo, canvas_box[1], box[1], va)
 
     def get_canvas(self, item):
-        if isinstance(item, Episode):
-            canvas_size = landscape_dim
-        elif isinstance(item, Album):
-            canvas_size = square_dim
-        else:
-            canvas_size = portrait_dim
-        return self.get_backdrop(canvas_size, box=self.backdrop_box, text=self.backdrop_text)
+        return self.get_backdrop(get_canvas_size(item), box=self.backdrop_box, text=self.backdrop_text)
