@@ -85,6 +85,9 @@ collections:
         translation_key: separator
   🎅 Christmas Movies:
     sort_title: "!00_Christmas Movies"
+    # Pinned so Plex never derives it from the members (one 14-rated film made it
+    # 14 and hid the collection from the kids' profiles, which allow G).
+    content_rating: G
     schedule: range(11/01-01/10)
     delete_not_scheduled: true
     sync_mode: sync
@@ -103,10 +106,6 @@ collections:
     radarr_add_missing: true
     letterboxd_list: https://letterboxd.com/thisnames2long/list/december-to-dismember-2026/
     file_poster: /config/movies/assets/december-to-dismember.png
-
-metadata:
-  🎅 Christmas Movies:
-    content_rating: G
 
 dynamic_collections:
   Seasonal:
