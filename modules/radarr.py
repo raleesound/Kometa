@@ -1,7 +1,7 @@
 from arrapi import RadarrAPI
 from arrapi.exceptions import ArrException
 
-from modules import timings, util
+from modules import exhaustive_reconcile, timings, util
 from modules.util import Continue, Failed
 
 logger = util.logger
@@ -240,6 +240,35 @@ class Radarr:
             logger.info("")
             for tmdb_id in not_exists:
                 logger.info(f"TMDb ID Not in Radarr | {tmdb_id}")
+
+    def sync_tag(self, tag, keep_ids, hold_ids=(), refuse_empty=False):
+        """Make ``tag`` sit on exactly the Radarr movies in ``keep_ids`` (TMDb ids), touching nothing else. Only the difference is sent, in batched editor calls,
+        so a repeat run changes nothing. Tagged movies in ``hold_ids`` are left alone. With ``refuse_empty``, an empty keep and hold set (nothing wanted at all)
+        removes nothing: an empty answer from a list that did not raise is as likely a soft failure as a finished collection. Returns the TMDb ids carrying the tag afterwards."""
+        tag = tag.lower()
+        exhaustive_reconcile.bound(self.api)
+        in_radarr = set()
+        tagged = set()
+        # Compare tag ids: a movie's Tag objects load their label with one request each.
+        tag_ids = {t.id for t in self.api.all_tags() if t.label.lower() == tag}
+        for movie in self.api.all_movies():
+            in_radarr.add(movie.tmdbId)
+            if tag_ids.intersection(movie.tagsIds):
+                tagged.add(movie.tmdbId)
+        to_add = sorted(i for i in keep_ids if i in in_radarr and i not in tagged)
+        to_remove = sorted(i for i in tagged if i not in keep_ids and i not in hold_ids)
+        if refuse_empty and tagged and not keep_ids and not hold_ids:
+            logger.info("")
+            logger.warning(f"Radarr Exhaustive ({tag}): nothing is wanted but {len(tagged)} film(s) carry the tag; leaving them tagged until a later run confirms")
+            return tagged
+        absent = len([i for i in keep_ids if i not in in_radarr])
+        logger.info("")
+        logger.info(f"Radarr Exhaustive ({tag}): {len(tagged)} tagged, adding {len(to_add)}, removing {len(to_remove)}" + (f", {absent} not in Radarr" if absent else ""))
+        if to_add:
+            self.api.edit_multiple_movies(to_add, tags=[tag], apply_tags="add", per_request=100)
+        if to_remove:
+            self.api.edit_multiple_movies(to_remove, tags=[tag], apply_tags="remove", per_request=100)
+        return (tagged | set(to_add)) - set(to_remove)
 
     def remove_all_with_tags(self, tags):
         lower_tags = [_t.lower() for _t in tags]

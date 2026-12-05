@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `seasons: {latest: true}` filtering against the highest-numbered Plex season, excluding Specials.
 - Add an artist-level Lidarr connector with global or per-library configuration, quality-profile and monitoring updates, tag add/remove/sync support, cached successful additions, and `lidarr_add_all_existing` / `lidarr_remove_by_tag` library operations. Plex artists are added only when their metadata contains one valid MusicBrainz artist ID.
 - Add music-library `lidarr_all` and `lidarr_taglist` builders, which create Plex artist collections by matching Lidarr and Plex MusicBrainz artist IDs.
+- Add `radarr_add_missing_initial`/`radarr_add_missing_per_week` (and the `sonarr_` equivalents, plus `*_add_missing_ledger_tag`) collection attributes: a per-collection drip on `add_missing` - up to `initial` items in the list's first 7 days, then up to `per_week` per rolling 7 days - counted statelessly from the `added` dates of items carrying a Radarr/Sonarr ledger tag. A ledger tag on its own marks an exempt list (tagged, not limited). Items held back and orphaned ledger items are logged and reported, nothing is ever removed or untagged, and a collection whose lists may be incomplete adds nothing that run.
+
+### Removed
+
+- Remove the one-release `radarr_add_missing_budget`/`sonarr_add_missing_budget` compatibility keys; use `*_add_missing_initial`/`*_add_missing_per_week` (or a ledger tag alone for an exempt list).
 
 ### Fixed
 

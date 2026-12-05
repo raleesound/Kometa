@@ -300,7 +300,7 @@ logger = MyLogger("Kometa", default_dir, run_args["width"], run_args["divider"][
 from modules import util  # noqa: E402
 
 util.logger = logger
-from modules import timings  # noqa: E402
+from modules import arrivals, exhaustive_reconcile, live_record, live_watch, timings  # noqa: E402
 
 # Must be set before modules.cache/modules.request are imported below - both read this at import/decoration time, not per-call.
 timings.ENABLED = run_args["timings"]
@@ -311,7 +311,7 @@ from modules.config import ConfigFile  # noqa: E402
 from modules.overlay import rating_sources  # noqa: E402
 from modules.request import Requests  # noqa: E402
 from modules.tmdb import NotFound as TMDbNotFound  # noqa: E402
-from modules.util import BuilderValidationError, Deleted, Failed, FilterFailed, MappingConvertError, NonExisting, NotScheduled, OverlayError, ServiceError  # noqa: E402
+from modules.util import BuilderValidationError, Deleted, Failed, FilterFailed, MappingConvertError, NonExisting, NotScheduled, OverlayError, ScheduleSkip, ServiceError  # noqa: E402
 
 plex_maintenance_error = "Plex Critical Error: Response 503 (service_unavailable) received. Plex may be running startup or maintenance tasks. Kometa cannot proceed until this is complete"
 
@@ -425,23 +425,40 @@ def run_lock_path():
     return os.path.join(default_dir, ".kometa.run.lock")
 
 
+# Exit codes the import trigger acts on.
+RUN_LOCK_BUSY = 75  # EX_TEMPFAIL: another run holds the run lock; the trigger waits for it and runs again
+RUN_ITEMS_FAILED = 1  # a per-item run or its arrival step failed; the trigger retries the items
+
+# Set when a per-item run's arrival step or a library in it failed, so the run exits RUN_ITEMS_FAILED.
+item_run_failed = False
+
+
 def process(attrs):
     # Two Kometa runs sharing one config directory contend over config.cache and can issue
     # duplicate edits to the same Plex items. An item-scoped run that arrives during a sweep
-    # has nothing to add — the sweep will reach that item anyway — so it steps aside.
+    # cannot step aside silently: its arrival step (#5634) is not something the sweep repeats
+    # for it, so it exits RUN_LOCK_BUSY and the trigger runs it once the lock is free.
+    # A scheduled sweep instead waits: the lock holder is then an item run (the trigger kills those
+    # after RUN_TIMEOUT_SECONDS), and skipping would drop the day's sweep for a minute's overlap.
     lock_file = None
     if fcntl is not None:
         try:
             lock_file = open(run_lock_path(), "a+")
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                if "time" not in attrs:
+                    raise
+                logger.info("Another Kometa run holds the lock; the scheduled run starts when it finishes")
+                fcntl.flock(lock_file, fcntl.LOCK_EX)
         except OSError:
             if lock_file is not None:
                 lock_file.close()
             if run_args["run-items"]:
-                logger.info("Another Kometa run holds the lock; the running sweep will cover these items")
-                return 0
+                logger.info("Another Kometa run holds the lock; exiting so the trigger runs these items after it")
+                return RUN_LOCK_BUSY
             logger.error("Another Kometa run holds the lock; refusing to start a second one")
-            return 1
+            return RUN_LOCK_BUSY
     try:
         return _process(attrs)
     finally:
@@ -480,6 +497,84 @@ def should_sync_collection(builder):
 
 def missing_item_counts(builder):
     return {level: len(getattr(builder, f"missing_{level}", [])) for level in ("movies", "shows", "artists", "albums", "tracks")}
+
+
+live_recorder = None  # live_record.RunRecorder for the current run; set in run_libraries()
+
+
+def record_live_collection(config, library, metadata, builder, mapping_name, add_ran, sync_ran, sync_ok=True, observed_at=None):
+    """Write this collection's membership, wanted ids and order to the live record (#5634).
+
+    A per-item run (--run-items) never writes snapshots: it does not rebuild collections (its arrival
+    step writes through modules.arrivals instead). ``observed_at`` is when this collection's run began
+    reading Plex, so the record keeps arrival adds made after it. RunRecorder logs and swallows every
+    failure, so recording never fails the collection run.
+    """
+    if config.run_items or live_recorder is None:
+        return
+    live_recorder.record(library, metadata, builder, mapping_name, add_ran, sync_ran, sync_ok=sync_ok, observed_at=observed_at)
+
+
+def run_arrivals(config, library):
+    """Per-item run: put the items into the collections the live record says are waiting for them
+    (#5634 S3). A failure makes the run exit RUN_ITEMS_FAILED so the trigger retries."""
+    global item_run_failed
+    if not config.run_items or library.is_music:
+        return
+    logger.info("")
+    logger.separator(f"Arrivals in {library.original_mapping_name}", space=False, border=False)
+    logger.info("")
+    if not arrivals.run(config, library):
+        item_run_failed = True
+
+
+def record_live_failed(config, library, mapping_name):
+    """The collection's run failed before it settled: flag its record so schedule skips stop vouching for it."""
+    if config.run_items or live_recorder is None:
+        return
+    live_recorder.failed(library.name, mapping_name)
+
+
+def record_live_deleted(config, library, mapping_name):
+    """delete_not_scheduled removed this collection from Plex: record it as absent, waiting on nothing."""
+    if config.run_items or live_recorder is None:
+        return
+    live_recorder.deleted(library.name, mapping_name)
+
+
+def record_live_skipped(config, library, mapping_name):
+    """The collection's schedule skipped it this run (a ScheduleSkip): it is still configured, so keep its
+    record fresh, unless its last real sync failed (live_record.touch checks)."""
+    if config.run_items or live_recorder is None:
+        return
+    live_recorder.skipped(library.name, mapping_name)
+
+
+def expire_live_record(config):
+    """After a full sweep, delete records not synced for live_record.EXPIRE_AFTER. Nothing is deleted
+    for being absent from a run: absence is not evidence a collection was removed."""
+    if config.run_items or live_recorder is None:
+        return
+    live_recorder.expire()
+
+
+def push_live_watch(config):
+    """After any run that built collections (a sweep or a scoped run), tell the Letterboxd bridge which
+    third-party lists live_watch collections are built from (replace-set). Never raises; an unreadable
+    record pushes nothing, so a bad read cannot clear the bridge's set."""
+    if config.run_items or live_recorder is None:
+        return
+    try:
+        urls = live_recorder.watched()
+        if urls is not None:
+            live_watch.push(urls, logger)
+    except Exception as e:
+        logger.error(f"Live Watch: not pushed: {e}")
+
+
+def is_partial_run(config, args):
+    """Anything short of a full sweep (every library, every file, every collection, for real)."""
+    return bool(config.requested_libraries or config.requested_collections or config.requested_files or args["tests"] or args["resume"])
 
 
 def collection_count_after_run(beginning_count, items_added, items_removed):
@@ -813,10 +908,25 @@ def start(attrs):
         logger.remove_main_handler()
     except Exception as e:
         log_critical_exception(e)
+        if run_args["run-items"]:
+            sys.exit(RUN_ITEMS_FAILED)
+    if run_args["run-items"] and item_run_failed:
+        sys.exit(RUN_ITEMS_FAILED)
+
+
+def is_full_run(config):
+    """A run that touched every collection (never a scoped or partial one): only then does the config's whole owned-tag set mean anything to the orphan cleanup."""
+    scoped = ("collections-only", "overlays-only", "metadata-only", "operations-only", "run-items", "tests", "no-missing")
+    return not (any(run_args[key] for key in scoped) or config.requested_files)
 
 
 def run_config(config, stats):
+    exhaustive_reconcile.forget_run()
     library_status, collections_ran = run_libraries(config)
+
+    # #5634 S9c: a full run (never a scoped one) strips exhaustive-* tags no collection in the config owns any more.
+    if is_full_run(config):
+        exhaustive_reconcile.reconcile(config.config_path, log=logger, record_path=live_record.db_path(config.default_dir))
 
     playlist_status = {}
     playlist_stats = {}
@@ -954,6 +1064,11 @@ def run_config(config, stats):
 
 
 def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
+    global live_recorder, item_run_failed
+    item_run_failed = False
+    live_recorder = None if config.run_items else live_record.RunRecorder(config.default_dir, logger)
+    # Decided now: run_collection clears run_args["resume"] once it reaches the resume target.
+    partial_run = is_partial_run(config, run_args)
     library_status: LibraryRunStatus = {}
     collections_ran = False
     config.run_libraries = []
@@ -1095,6 +1210,8 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
                         if mapping_name not in library.collection_names:
                             library.collection_names.append(mapping_name)
 
+            run_arrivals(config, library)
+
             for run_type in library.run_order:
                 if run_type == "collections" and (runs[run_type] or run_args["playlists-only"]):
                     time_start = datetime.now()
@@ -1184,6 +1301,15 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
         except Exception as e:
             library.notify(get_critical_error_message(e))
             log_critical_exception(e)
+            if config.run_items:
+                item_run_failed = True
+    if collections_ran and not partial_run:
+        expire_live_record(config)
+    if collections_ran:
+        # The watched set is read from the whole record (every live_watch collection synced within
+        # STALE_AFTER), not from this run, so a scoped run pushes the same set a sweep would plus
+        # whatever it just built: an /addlist list is watched as soon as its scoped run finishes.
+        push_live_watch(config)
     return library_status, collections_ran
 
 
@@ -1221,6 +1347,7 @@ def run_collection(config, library, metadata, requested_collections, music_playl
             collection_log_name, output_str = util.validate_filename(mapping_name)
         # logger.add_collection_handler(library.mapping_name, collection_log_name)
         library.status[str(mapping_name)] = {"status": "Unchanged", "errors": [], "added": 0, "unchanged": 0, "removed": 0, "radarr": 0, "sonarr": 0}
+        live_ran = None
 
         try:
             builder = CollectionBuilder(config, metadata, mapping_name, collection_attrs, library=library, extra=output_str, music_playlist=music_playlist)
@@ -1242,6 +1369,8 @@ def run_collection(config, library, metadata, requested_collections, music_playl
 
             items_added = 0
             items_removed = 0
+            add_ran = False
+            sync_ran = False
             if not builder.smart_url and builder.builders and not builder.blank_collection:
                 logger.info("")
                 logger.info(f"Sync Mode: {'sync' if builder.sync else 'append'}")
@@ -1262,12 +1391,14 @@ def run_collection(config, library, metadata, requested_collections, music_playl
                     builder.found_items = []
                 elif len(builder.found_items) > 0 and len(builder.found_items) + builder.beginning_count >= builder.minimum and builder.build_collection:
                     items_added, items_unchanged = builder.add_to_collection()
+                    add_ran = True
                     library.stats["added"] += items_added
                     library.status[str(mapping_name)]["added"] = items_added
                     library.stats["unchanged"] += items_unchanged
                     library.status[str(mapping_name)]["unchanged"] = items_unchanged
                 if should_sync_collection(builder):
                     items_removed = builder.sync_collection()
+                    sync_ran = True
                     library.stats["removed"] += items_removed
                     library.status[str(mapping_name)]["removed"] = items_removed
 
@@ -1282,8 +1413,17 @@ def run_collection(config, library, metadata, requested_collections, music_playl
                     library.stats["sonarr"] += sonarr_add
                     library.status[str(mapping_name)]["sonarr"] += sonarr_add
 
+                if builder.exhaustive:
+                    builder.run_exhaustive(live_recorder.wanted_before(library.name, builder.name) if live_recorder is not None and not config.run_items else None)
+
                 if not builder.found_items and not builder.ignore_blank_results and not builder.obj and builder.mdb_list_arr_ids is None and not builder.music_playlist_smart:
+                    # Nothing in Plex yet, but its wanted ids are exactly what the arrival handler needs.
+                    live_ran = (builder, add_ran, sync_ran)
                     raise NonExisting(f"{builder.Type} Warning: No items found")
+
+            # From here the collection's membership is settled; record it even if a later step
+            # (minimum delete, details, sort) fails. The write happens after the except chain below.
+            live_ran = (builder, add_ran, sync_ran)
 
             valid = True
             final_collection_count = collection_count_after_run(builder.beginning_count, items_added, items_removed)
@@ -1360,10 +1500,15 @@ def run_collection(config, library, metadata, requested_collections, music_playl
             logger.info(e)
             if str(e).endswith("and was deleted"):
                 library.status[str(mapping_name)]["status"] = "Deleted Not Scheduled"
+                record_live_deleted(config, library, mapping_name)
             elif str(e).startswith("Skipped because run_definition"):
                 library.status[str(mapping_name)]["status"] = "Skipped Run Definition"
             else:
                 library.status[str(mapping_name)]["status"] = "Not Scheduled"
+                if str(e).endswith("and could not be found to delete"):
+                    record_live_deleted(config, library, mapping_name)
+                elif isinstance(e, ScheduleSkip):
+                    record_live_skipped(config, library, mapping_name)
         except FilterFailed:
             pass
         except BuilderValidationError as e:
@@ -1399,6 +1544,11 @@ def run_collection(config, library, metadata, requested_collections, music_playl
             logger.error(f"Unknown Error: {e}")
             library.status[str(mapping_name)]["status"] = "Unknown Error"
             library.status[str(mapping_name)]["errors"].append(e)
+        sync_ok = not library.status[str(mapping_name)]["errors"]
+        if live_ran is not None:
+            record_live_collection(config, library, metadata, live_ran[0], mapping_name, live_ran[1], live_ran[2], sync_ok=sync_ok, observed_at=collection_start)
+        elif not sync_ok:
+            record_live_failed(config, library, mapping_name)
         collection_run_time = str(datetime.now() - collection_start).split(".")[0]
         library.status[str(mapping_name)]["run_time"] = collection_run_time
         logger.info("")
@@ -1431,6 +1581,7 @@ def gather_playlist_ids(builder):
             except Failed as e:
                 if builder.validate_builders:
                     raise
+                builder.add_budget_blocker(f"Builder {method} failed: {e}")
                 logger.error(e)
         return ids
     if "tautulli" in method:
@@ -1441,6 +1592,7 @@ def gather_playlist_ids(builder):
             except Failed as e:
                 if builder.validate_builders:
                     raise
+                builder.add_budget_blocker(f"Builder {method} failed: {e}")
                 logger.error(e)
         return ids
     return builder.gather_ids(method, value)
@@ -1508,7 +1660,10 @@ def run_playlists(config):
                 if builder.music_playlist_smart:
                     builder.found_items = []
                 else:
-                    builder.filter_and_save_items(gather_playlist_ids(builder))
+                    ids = gather_playlist_ids(builder)
+                    if not ids:
+                        builder.add_budget_blocker(f"Builder {builder.builders[0][0]} returned no items")
+                    builder.filter_and_save_items(ids)
 
                 builder.display_filters()
 
