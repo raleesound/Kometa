@@ -563,7 +563,21 @@ class TestValidateAddBudgets:
         b.name = "Member Picks"
         b.radarr_details = radarr_details
         b.sonarr_details = sonarr_details or {"add_missing": False}
+        b.seerr_details = {"add_missing": False}
         return b
+
+    def test_seerr_add_missing_with_a_drip_is_rejected(self, monkeypatch):
+        from modules.util import BuilderValidationError
+
+        b = self._builder(monkeypatch, {"add_missing": True, "add_missing_initial": 5, "add_missing_per_week": 1})
+        b.seerr_details["add_missing"] = True
+        with pytest.raises(BuilderValidationError, match="seerr_add_missing cannot be combined"):
+            b._validate_add_budgets()
+
+    def test_seerr_add_missing_without_a_drip_is_allowed(self, monkeypatch):
+        b = self._builder(monkeypatch, {"add_missing": True})
+        b.seerr_details["add_missing"] = True
+        b._validate_add_budgets()
 
     def test_default_ledger_tag_derived_from_name(self, monkeypatch):
         b = self._builder(monkeypatch, {"add_missing": True, "add_missing_initial": 50, "add_missing_per_week": 10})

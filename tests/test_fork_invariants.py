@@ -119,6 +119,21 @@ MUST_BE_PRESENT = [
         "the one reader of --run-items; it treats anything but a list as a normal run",
     ),
     (
+        "modules/library.py",
+        'elif getattr(self, "unused_assets_report", None) and not util.item_run_keys(self.config):',
+        "a --run-items run must not pay for the full collection-name scan behind the unused assets report",
+    ),
+    (
+        "kometa.py",
+        "if config.Cache and target_keys is None and not util.item_run_keys(config):",
+        "a --run-items run must not move the diff-mode watermark or overwrite the library schedule cache",
+    ),
+    (
+        "modules/builder.py",
+        'if has_initial and self.seerr_details["add_missing"]:',
+        "seerr_add_missing would bypass the add_missing drip budget, so the combination is a config error",
+    ),
+    (
         "modules/operations.py",
         "run_items = util.item_run_keys(self.config)",
         "every --run-items guard in run_operations reads this local",

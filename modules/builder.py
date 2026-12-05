@@ -6225,6 +6225,9 @@ class CollectionBuilder:
                     arr_details["add_missing_ledger_tag"] = add_budget.default_ledger_tag(self.name)
                 if not arr_details["add_missing"]:
                     logger.warning(f"{self.Type} Warning: {arr_name}_add_missing drip/ledger attributes have no effect because {arr_name}_add_missing is not enabled for {self.name}")
+                if has_initial and self.seerr_details["add_missing"]:
+                    # Seerr requests every missing item at once; combined with a drip it would bypass the budget entirely.
+                    raise BuilderValidationError(f"{self.Type} Error: seerr_add_missing cannot be combined with {arr_name}_add_missing_initial/per_week; the drip only meters {arr_name.capitalize()}")
 
     def gather_and_save_items(self, method, value, pending=None):
         # pending: a future from the threading prefetch; its result() raises inside this try,

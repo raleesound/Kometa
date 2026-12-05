@@ -1209,7 +1209,8 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
                     temp_items = [item for item in temp_items if item.ratingKey in library.scheduled_item_keys]
                     logger.info(f"Library Schedule Mode: {library.schedule_mode} ({len(temp_items)} items in scope)")
                 overlay_target_keys = target_keys if target_keys is not None else library.diff_target_keys(temp_items)
-                if config.Cache and target_keys is None:
+                # fork: a --run-items run sees a handful of items; it must not move the diff watermark or the schedule cache.
+                if config.Cache and target_keys is None and not util.item_run_keys(config):
                     schedule_list_key = config.Cache.update_list_cache("library_schedule", library.mapping_name, True, 0)
                     config.Cache.delete_list_ids(schedule_list_key)
                     config.Cache.update_list_ids(schedule_list_key, [(item.ratingKey, "ratingKey") for item in library.get_cached_items()])

@@ -332,7 +332,8 @@ class Library(ABC):
                     logger.info("")
                     logger.separator(f"Skipping {e} Collection File")
                     self.incomplete_collection_files.append(str(metadata_file))
-        elif getattr(self, "unused_assets_report", None):
+        elif getattr(self, "unused_assets_report", None) and not util.item_run_keys(self.config):
+            # fork: a --run-items run skips the report (operations), so it must not pay for the full scan either.
             # Collection files are not run in this mode, but the report still needs every configured name.
             self.scan_configured_collection_names(scheduled_only=True)
         if not operations_only and not overlays_only and not collection_only:

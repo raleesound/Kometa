@@ -906,6 +906,18 @@ class TestWiring:
         plain = " ".join(ast.unparse(n.exc.args[0]) for n in raises if n.exc.func.id == "NotScheduled" and n.exc.args)
         assert "run_definition" in plain and "tmdb_person" in plain
 
+    def test_non_existing_schedule_skips_an_existing_collection(self):
+        # Behavioural half of the check above: an existing collection under schedule: non_existing is not scheduled
+        # (the builder turns that NotScheduled into a ScheduleSkip, so the live record keeps it); a new one runs.
+        from datetime import datetime
+
+        from modules.util import NotScheduled, schedule_check
+
+        now = datetime(2026, 12, 5, 8, 0)
+        with pytest.raises(NotScheduled):
+            schedule_check("schedule", "non_existing", now, 8, object_exists=True)
+        schedule_check("schedule", "non_existing", now, 8, object_exists=False)
+
     def test_schedule_skip_is_a_not_scheduled(self):
         from modules.util import NotScheduled, ScheduleSkip
 
