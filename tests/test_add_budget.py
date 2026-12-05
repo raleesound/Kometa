@@ -495,14 +495,27 @@ class TestFailClosed:
         assert ids == []
         assert b.held_back_radarr == [{"title": "A", "id": 10}]
 
-    def test_failure_swallowed_because_collection_exists_also_blocks(self, monkeypatch):
+    def test_failure_on_an_existing_collection_raises_and_blocks(self, monkeypatch):
+        # Upstream #3842: an existing collection no longer swallows a failed builder (sync would strip it);
+        # the run errors instead, and the drip blocker is still recorded first.
         from modules.util import Failed
 
         def boom():
             raise Failed("nope")
 
-        b, _, _ = self._two_list_builder(monkeypatch, {"two": boom}, ignore_blank_results=False, obj=object())
-        b.gather_and_save_items("letterboxd_list", "two")
+        b, _, _ = self._two_list_builder(monkeypatch, {"two": boom}, ignore_blank_results=True, obj=object())
+        with pytest.raises(Failed):
+            b.gather_and_save_items("letterboxd_list", "two")
+        assert b.budget_blockers
+
+    def test_tolerated_failure_on_a_new_collection_blocks_and_reports_incomplete(self, monkeypatch):
+        from modules.util import Failed
+
+        def boom():
+            raise Failed("nope")
+
+        b, _, _ = self._two_list_builder(monkeypatch, {"two": boom}, ignore_blank_results=True)
+        assert b.gather_and_save_items("letterboxd_list", "two") is False
         assert b.budget_blockers
 
     def test_failure_that_raises_still_records_blocker_and_propagates(self, monkeypatch):

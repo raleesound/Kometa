@@ -95,7 +95,7 @@ MUST_BE_PRESENT = [
     ),
     (
         "modules/library.py",
-        "if not self.config.run_items:",
+        "if not util.item_run_keys(self.config):",
         "a per-item run must not parse every collection file (63s of startup)",
     ),
     (
@@ -107,6 +107,21 @@ MUST_BE_PRESENT = [
         "modules/operations.py",
         "def _skip_show_level_image",
         "season/episode images honour ignore_locked; without it they never converge",
+    ),
+    (
+        "modules/operations.py",
+        "elif _skip_show_level_image(options, child, image, source, url,",
+        "the season/episode image skip must be wired into upstream's update_child_image for Plex, not just defined",
+    ),
+    (
+        "modules/util.py",
+        "def item_run_keys(config):",
+        "the one reader of --run-items; it treats anything but a list as a normal run",
+    ),
+    (
+        "modules/operations.py",
+        "run_items = util.item_run_keys(self.config)",
+        "every --run-items guard in run_operations reads this local",
     ),
     (
         "modules/operations.py",

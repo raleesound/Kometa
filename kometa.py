@@ -3,6 +3,7 @@ import hashlib
 import multiprocessing
 import os
 import platform
+import re
 import sys
 import sysconfig
 import time
@@ -112,6 +113,11 @@ arguments = {
     "overlays-only": {"args": ["ov", "overlay", "overlays", "overlay-only"], "type": "bool", "help": "Run only overlay files"},
     "run-collections": {"args": ["rc", "cl", "collection", "collections", "run-collection"], "type": "str", "help": "Process only specified collections (pipe-separated list '|')"},
     "run-libraries": {"args": ["rl", "l", "library", "libraries", "run-library"], "type": "str", "help": "Process only specified libraries (pipe-separated list '|')"},
+    "run-servers": {"args": ["rs", "server", "servers", "run-server"], "type": "str", "help": "Process only specified named media servers (pipe-separated list '|')"},
+    "plex-only": {"args": [], "type": "bool", "help": "Process only Plex libraries"},
+    "silo-only": {"args": [], "type": "bool", "help": "Process only Silo libraries"},
+    "emby-only": {"args": [], "type": "bool", "help": "Process only Emby libraries"},
+    "jellyfin-only": {"args": [], "type": "bool", "help": "Process only Jellyfin libraries"},
     "run-files": {"args": ["rf", "rm", "m", "run-file", "metadata", "metadata-files", "run-metadata-files"], "type": "str", "help": "Process only specified Files (pipe-separated list '|')"},
     "run-items": {"args": ["ri", "item", "items", "run-item"], "type": "str", "help": "Run library operations against only these Plex rating keys (pipe-separated list '|')"},
     "mode": {"args": [], "type": "str", "help": "Override library schedule modes for this run"},
@@ -200,6 +206,11 @@ if run_args["mode"] is not None:
     run_args["mode"] = run_args["mode"].strip().lower()
     if not run_args["mode"]:
         parser.error("--mode / KOMETA_MODE must specify a schedule mode")
+server_only = [kind for kind in ("plex", "silo", "emby", "jellyfin") if run_args[f"{kind}-only"]]
+if len(server_only) > 1:
+    parser.error("Choose only one of --plex-only, --silo-only, --emby-only, or --jellyfin-only")
+if run_args["run-servers"] is not None and any(not name.strip() for name in run_args["run-servers"].split("|")):
+    parser.error("--run-servers / KOMETA_RUN_SERVERS must contain nonempty server names")
 env_branch = get_env("BRANCH_NAME", "master")
 is_docker = get_env("KOMETA_DOCKER", False, arg_bool=True)
 is_linuxserver = get_env("KOMETA_LINUXSERVER", False, arg_bool=True)
@@ -310,6 +321,7 @@ from modules.builder import CollectionBuilder, prefetch_gather_ids  # noqa: E402
 from modules.config import ConfigFile  # noqa: E402
 from modules.overlay import rating_sources  # noqa: E402
 from modules.request import Requests  # noqa: E402
+from modules.schedule_mode import cached_item_key  # noqa: E402
 from modules.tmdb import NotFound as TMDbNotFound  # noqa: E402
 from modules.util import BuilderValidationError, Deleted, Failed, FilterFailed, MappingConvertError, NonExisting, NotScheduled, OverlayError, ScheduleSkip, ServiceError  # noqa: E402
 
@@ -734,6 +746,8 @@ def start(attrs):
         attrs["operations_only"] = run_args["operations-only"]
         attrs["overlays_only"] = run_args["overlays-only"]
         attrs["run_items"] = run_args["run-items"]
+        attrs["servers"] = run_args["run-servers"]
+        attrs["server_types"] = server_only
         attrs["plex_url"] = plex_url
         attrs["plex_token"] = plex_token
 
@@ -842,12 +856,16 @@ def start(attrs):
             # Shut down the run's thread pool before closing Cache - no worker may still be touching the SQLite connection during teardown
             if config.thread_pool:
                 config.thread_pool.shutdown(wait=True)
+            people_posters = getattr(config, "PeoplePosters", None)
+            if people_posters:
+                people_posters.finish()
             # Close cache connection to clean up WAL/SHM files
             if config.Cache:
                 config.Cache.close()
         version_line = f"Version: {my_requests.local}"
         if my_requests.newest:
             version_line = f"{version_line}        Newest Version: {my_requests.newest}"
+        log_integrity_summary(integrity_report, logger)
         try:
             details = run_args["trace"] or run_args["log-requests"]
             log_summary = RunLogSummary(rating_sources, details=details)
@@ -895,8 +913,6 @@ def start(attrs):
             logger.stacktrace()
             logger.error(f"Report Error: {e}")
 
-        log_integrity_summary(integrity_report, logger)
-
         if timings.registry.enabled:
             # Silent by design (never calls logger, so meta.log is unaffected) - placed after Error Summary so the run is fully accounted for first.
             timings.registry.export(logger.log_dir)
@@ -938,6 +954,8 @@ def run_config(config, stats):
         if config.general["playlist_report"]:
             ran = []
             for library in config.libraries:
+                if getattr(getattr(library, "server", None), "type_name", "plex") != "plex":
+                    continue
                 if library.PlexServer.machineIdentifier in ran:
                     continue
                 ran.append(library.PlexServer.machineIdentifier)
@@ -1021,12 +1039,12 @@ def run_config(config, stats):
     logger.separator("Summary")
     for library in config.libraries:
         logger.info("")
-        logger.separator(f"{library.name} Summary", space=False, border=False)
+        logger.separator(f"{library.name} ({library.original_mapping_name}) Summary", space=False, border=False)
         logger.info("")
         logger.info(f"{'Title':<27} | Run Time |")
         logger.info(f"{logger.separating_character * 27} | {logger.separating_character * 8} |")
-        if library.name in library_status:
-            for text, value in library_status[library.name].items():
+        if library.original_mapping_name in library_status:
+            for text, value in library_status[library.original_mapping_name].items():
                 logger.info(f"{text:<27} | {value:>8} |")
         logger.info("")
         print_status(library.status, longest, logger)
@@ -1077,7 +1095,7 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
             logger.info("")
             logger.separator(f"Skipping {library.original_mapping_name} Library")
             continue
-        library_status[library.name] = {}
+        library_status[library.original_mapping_name] = {}
         try:
             # logger.add_library_handler(library.mapping_name)
             plexapi.server.TIMEOUT = library.timeout  # pyright: ignore[reportPrivateImportUsage,reportAttributeAccessIssue]
@@ -1141,7 +1159,7 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
                         logger.info(f"Collection {collection.title} Deleted")
                     except Failed as e:
                         logger.error(e)
-                library_status[library.name]["All Collections Deleted"] = str(datetime.now() - time_start).split(".")[0]
+                library_status[library.original_mapping_name]["All Collections Deleted"] = str(datetime.now() - time_start).split(".")[0]
 
             if run_args["delete-labels"] and not run_args["playlists-only"]:
                 time_start = datetime.now()
@@ -1161,7 +1179,7 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
                             library.edit_tags("label", item, sync_tags=sync)
                         except NotFound:
                             logger.error(f"{item.title[:25]:<25} | Labels Failed to be Removed")
-                library_status[library.name]["All Labels Deleted"] = str(datetime.now() - time_start).split(".")[0]
+                library_status[library.original_mapping_name]["All Labels Deleted"] = str(datetime.now() - time_start).split(".")[0]
 
             time_start = datetime.now()
             temp_items = None
@@ -1169,15 +1187,29 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
             if config.Cache:
                 schedule_list_key, _ = config.Cache.query_list_cache("library_schedule", library.mapping_name, 0)
                 if schedule_list_key:
-                    library.scheduled_cached_keys = {int(key) for key, _ in config.Cache.query_list_ids(schedule_list_key)}
+                    server_type = getattr(getattr(library, "server", None), "type_name", "plex")
+                    library.scheduled_cached_keys = {cached_item_key(key, server_type) for key, _ in config.Cache.query_list_ids(schedule_list_key)}
 
             if not temp_items:
-                temp_items = library.cache_items()
+                target_keys = None
+                overlay_target_keys = None
+                if library.has_schedule_scope and library.schedule_mode.startswith("items(") and library.schedule_mode.endswith(")"):
+                    identifiers = set()
+                    for value in library.schedule_mode[6:-1].split("|"):
+                        id_type, separator, item_id = value.strip().lower().partition(":")
+                        if not separator or not ((id_type in {"tmdb", "tvdb", "plex"} and re.fullmatch(r"[0-9]+", item_id) and int(item_id) > 0) or (id_type == "imdb" and re.fullmatch(r"tt[0-9]+", item_id))):
+                            raise Failed(f"Config Error: schedule mode {library.schedule_mode} invalid; expected items(tmdb:<id>|tvdb:<id>|imdb:<id>|plex:<ratingKey>)")
+                        identifiers.add((id_type, item_id if id_type == "imdb" else str(int(item_id))))
+                    if all(id_type == "plex" for id_type, _ in identifiers):
+                        target_keys = set([int(item_id) for _, item_id in identifiers])
+
+                temp_items = library.cache_items(target_keys=target_keys)
                 library.scheduled_item_keys = library._schedule_item_keys(temp_items)
                 if library.has_schedule_scope:
                     temp_items = [item for item in temp_items if item.ratingKey in library.scheduled_item_keys]
                     logger.info(f"Library Schedule Mode: {library.schedule_mode} ({len(temp_items)} items in scope)")
-                if config.Cache:
+                overlay_target_keys = target_keys if target_keys is not None else library.diff_target_keys(temp_items)
+                if config.Cache and target_keys is None:
                     schedule_list_key = config.Cache.update_list_cache("library_schedule", library.mapping_name, True, 0)
                     config.Cache.delete_list_ids(schedule_list_key)
                     config.Cache.update_list_ids(schedule_list_key, [(item.ratingKey, "ratingKey") for item in library.get_cached_items()])
@@ -1188,8 +1220,11 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
                 logger.info("")
                 logger.separator(f"Mapping {library.original_mapping_name} Library", space=False, border=False)
                 logger.info("")
-                library.map_guids(temp_items)
-            library_status[library.name]["Library Loading and Mapping"] = str(datetime.now() - time_start).split(".")[0]
+                # Playlists resolve provider IDs through these shared maps and are
+                # not scoped. Keep processing scoped via temp_items, but map the
+                # full snapshot, including after an items(plex:...) direct fetch.
+                library.map_guids(library.get_cached_items())
+            library_status[library.original_mapping_name]["Library Loading and Mapping"] = str(datetime.now() - time_start).split(".")[0]
             config.run_libraries.append(library)
 
             runs = {
@@ -1251,7 +1286,7 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
                             logger.separator(f"{'Test ' if run_args['tests'] else ''}Music Playlists")
                             with timings.overlay_context(False):
                                 run_collection(config, library, metadata, music_playlists_to_run, music_playlist=True)
-                    library_status[library.name]["Library Collection Files"] = str(datetime.now() - time_start).split(".")[0]
+                    library_status[library.original_mapping_name]["Library Collection Files"] = str(datetime.now() - time_start).split(".")[0]
                     # Skip hub sorting on a targeted -rc or -rf run: only the requested collections/files are rebuilt, so hub_priorities only reflects those collections, not every pinned collection.
                     targeted_run = config.requested_collections or config.requested_files
                     if not targeted_run and (library.hub_priorities or library.auto_sort_hubs):
@@ -1276,7 +1311,7 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
                             except Failed as e:
                                 library.notify(e)
                                 logger.error(e)
-                    library_status[library.name]["Library Images Files"] = str(datetime.now() - time_start).split(".")[0]
+                    library_status[library.original_mapping_name]["Library Images Files"] = str(datetime.now() - time_start).split(".")[0]
 
                     time_start = datetime.now()
                     for metadata in library.metadata_files:
@@ -1292,11 +1327,16 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
                         except Failed as e:
                             library.notify(e)
                             logger.error(e)
-                    library_status[library.name]["Library Metadata Files"] = str(datetime.now() - time_start).split(".")[0]
+                    library_status[library.original_mapping_name]["Library Metadata Files"] = str(datetime.now() - time_start).split(".")[0]
                 elif run_type == "operations" and runs[run_type] and not config.requested_files and library.library_operation:
-                    library_status[library.name]["Library Operations"] = library.Operations.run_operations()
+                    library_status[library.original_mapping_name]["Library Operations"] = library.Operations.run_operations(target_keys=target_keys)
                 elif run_type == "overlays" and runs[run_type] and (library.overlay_files or (library.remove_overlays and not config.requested_files)):
-                    library_status[library.name]["Library Overlay Files"] = library.Overlays.run_overlays()
+                    if overlay_target_keys is not None and not overlay_target_keys:
+                        logger.info("")
+                        logger.separator(f"Skipping {library.original_mapping_name} Library Overlays: no items in scope for schedule mode {library.schedule_mode}")
+                        library_status[library.original_mapping_name]["Library Overlay Files"] = "0:00:00"
+                    else:
+                        library_status[library.original_mapping_name]["Library Overlay Files"] = library.Overlays.run_overlays(target_keys=overlay_target_keys)
             # logger.remove_library_handler(library.mapping_name)
         except Exception as e:
             library.notify(get_critical_error_message(e))
@@ -1371,6 +1411,7 @@ def run_collection(config, library, metadata, requested_collections, music_playl
             items_removed = 0
             add_ran = False
             sync_ran = False
+            list_export_ready = True
             if not builder.smart_url and builder.builders and not builder.blank_collection:
                 logger.info("")
                 logger.info(f"Sync Mode: {'sync' if builder.sync else 'append'}")
@@ -1381,7 +1422,12 @@ def run_collection(config, library, metadata, requested_collections, music_playl
                     logger.debug("")
                     logger.debug(f"Builder: {method}: {value}")
                     logger.info("")
-                    builder.gather_and_save_items(method, value, pending=prefetched[i])
+                    builder_complete = False
+                    try:
+                        builder_complete = builder.gather_and_save_items(method, value, pending=prefetched[i])
+                    finally:
+                        if not builder_complete:
+                            list_export_ready = False
 
                 builder.display_filters()
 
@@ -1416,7 +1462,7 @@ def run_collection(config, library, metadata, requested_collections, music_playl
                 if builder.exhaustive:
                     builder.run_exhaustive(live_recorder.wanted_before(library.name, builder.name) if live_recorder is not None and not config.run_items else None)
 
-                if not builder.found_items and not builder.ignore_blank_results and not builder.obj and builder.mdb_list_arr_ids is None and not builder.music_playlist_smart:
+                if not builder.found_items and not builder.ignore_blank_results and not builder.obj and builder.mdb_list_arr_ids is None and not builder.music_playlist_smart and not builder.list_export:
                     # Nothing in Plex yet, but its wanted ids are exactly what the arrival handler needs.
                     live_ran = (builder, add_ran, sync_ran)
                     raise NonExisting(f"{builder.Type} Warning: No items found")
@@ -1424,6 +1470,8 @@ def run_collection(config, library, metadata, requested_collections, music_playl
             # From here the collection's membership is settled; record it even if a later step
             # (minimum delete, details, sort) fails. The write happens after the except chain below.
             live_ran = (builder, add_ran, sync_ran)
+            if builder.list_export and builder.builders and list_export_ready:
+                builder.export_list()
 
             valid = True
             final_collection_count = collection_count_after_run(builder.beginning_count, items_added, items_removed)
@@ -1435,7 +1483,7 @@ def run_collection(config, library, metadata, requested_collections, music_playl
                 if builder.details["delete_below_minimum"] and builder.obj:
                     logger.info("")
                     logger.info(builder.delete())
-                    delete_status = f"Deleted; {delete_status}"
+                    delete_status = f"{'Deleted' if builder.deleted else 'Kept'}; {delete_status}"
                 library.status[str(mapping_name)]["status"] = delete_status
 
             run_item_details = True
@@ -1773,7 +1821,7 @@ def run_playlists(config):
 
 if __name__ == "__main__":
     try:
-        run_now_args = ["run", "tests", "run-collections", "run-libraries", "run-files", "run-items", "resume", "validate", "validate-file", "validate-dir"]
+        run_now_args = ["run", "tests", "run-collections", "run-libraries", "run-servers", "run-files", "run-items", "resume", "validate", "validate-file", "validate-dir"]
         if any(run_args[a] for a in run_now_args):
             exit_code = process({"collections": run_args["run-collections"], "libraries": run_args["run-libraries"], "files": run_args["run-files"]})
             sys.exit(exit_code)

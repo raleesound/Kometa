@@ -22,6 +22,7 @@ venv
 .readthedocs.yml
 CHANGELOG.md
 Dockerfile
+docker-bake.hcl
 LICENSE
 README.md
 test.py
@@ -29,3 +30,10 @@ test.py
 .claude
 **/MODULE.md
 deploy
+
+# Documentation build tooling
+zensical.toml
+site
+.cache
+.venv-docs
+.zensical-rtd-*.toml

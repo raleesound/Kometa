@@ -8,12 +8,15 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from typing import TYPE_CHECKING, Literal, overload
+from typing import TYPE_CHECKING, List, Literal, Optional, Union, overload
 
 from num2words import num2words
 from pathvalidate import is_valid_filename, sanitize_filename
-from plexapi.audio import Album, Track
-from plexapi.video import Episode, Movie, Season
+from plexapi.audio import Album, Artist, Track
+from plexapi.collection import Collection
+from plexapi.library import LibrarySection
+from plexapi.playlist import Playlist
+from plexapi.video import Episode, Movie, Season, Show
 from tenacity import retry_if_exception
 from tenacity.wait import wait_base
 
@@ -67,6 +70,7 @@ TRAKT_KEYS = frozenset(
         "trakt_collected_yearly",
         "trakt_collected_all",
         "trakt_recommendations",
+        "trakt_recommended",  # former alias of trakt_recommended_weekly
         "trakt_recommended_personal",
         "trakt_recommended_daily",
         "trakt_recommended_weekly",
@@ -78,6 +82,8 @@ TRAKT_KEYS = frozenset(
         "trakt_watched_monthly",
         "trakt_watched_yearly",
         "trakt_watched_all",
+        "trakt_watched",  # former alias of trakt_watched_weekly
+        "trakt_collected",  # former alias of trakt_collected_weekly
         "sync_to_trakt_list",
         "sync_missing_to_trakt_list",
     }
@@ -129,6 +135,10 @@ class LimitReached(Exception):
 
 class Failed(Exception):
     pass
+
+
+class CollectionNotFound(Failed):
+    """A listed collection disappeared before it could be read."""
 
 
 class PlexImageUploadError(Failed):
@@ -349,6 +359,13 @@ def add_dict_list(keys, value, dict_map):
             dict_map[key] = [int(value)]
 
 
+def item_run_keys(config):
+    """Rating keys of a --run-items run (fork), or [] for a normal run. Config always holds a list; anything
+    else (a config stub without it, a mock) is a normal run, so callers never mistake it for an item run."""
+    run_items = getattr(config, "run_items", None)
+    return run_items if isinstance(run_items, list) else []
+
+
 def get_list_bar_then_comma(data, lower=False, upper=False, split=True, int_list=False, trim=True, return_none=True):
     if split is True:
         split = "|"
@@ -510,6 +527,21 @@ def get_id_from_imdb_url(imdb_url):
         raise Failed(f"Regex Error: Failed to parse IMDb ID from IMDb URL: {imdb_url}")
 
 
+def normalize_imdb_id(value):
+    """Return a server-stored IMDb ID as ``tt<digits>``, or None when it isn't one."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return f"tt{text}"
+    if re.fullmatch("tt\\d+", text):
+        return text
+    logger.debug(f"Ignoring malformed IMDb ID: {text}")
+    return None
+
+
 def regex_first_int(data, id_type, default=None):
     match = re.search("(\\d+)", str(data))
     if match:
@@ -549,6 +581,76 @@ def item_title(item):
         return f"{item.grandparentTitle} - {item.title}"
     else:
         return item.title
+
+
+type_to_class_map = {"movie": Movie, "show": Show, "episode": Episode, "season": Season, "artist": Artist, "album": Album, "track": Track, "collection": Collection, "playlist": Playlist}
+
+
+def filter_items(items: List[Union[Season, Show, Episode, Movie, Album, Track, Artist, Collection, Playlist]], library: Optional[LibrarySection] = None, item_type: Optional[str] = None) -> List:
+    results = []
+    accepted = []
+    discarded = []
+
+    for i, item in enumerate(items, 1):
+        if isinstance(item, Movie) and item.year:
+            item_title = f"{item.title} ({item.year})"
+        elif isinstance(item, Season):
+            item_title = f"{item.parentTitle} {item.title}"
+        elif isinstance(item, Episode):
+            item_title = f"{item.grandparentTitle} {item.seasonEpisode.upper()} {item.title}"
+        elif isinstance(item, Album):
+            item_title = f"{item.parentTitle}: {item.title}"
+        elif isinstance(item, Track):
+            item_title = f"{item.grandparentTitle}: {item.title}"
+        elif isinstance(item, Collection) and "Collection" not in item.title:
+            item_title = f"{item.title} (Collection)"
+        else:
+            item_title = item.title
+
+        if library and item.librarySectionID != library.key:
+            discarded.append(f"{item_title} | ratingKey: {item.ratingKey} | Item belongs to library {item.librarySectionTitle}")
+            continue
+
+        expected_type = type_to_class_map.get(item_type, None) if item_type else None
+        if expected_type and not isinstance(item, expected_type):
+            discarded.append(f"{item_title} | ratingKey: {item.ratingKey} | Item is not a {item_type}")
+            continue
+
+        results.append(item)
+
+        rkey_label = f" | ratingKey: {item.ratingKey}"
+        tmdb_label = ""
+        tvdb_label = ""
+        imdb_label = ""
+        guids = getattr(item, "guids", None)
+
+        if guids:
+            tmdb_id = next((guid.id for guid in guids if "tmdb://" in guid.id), None)
+            tmdb_label = f' | {tmdb_id.replace("tmdb://", "TMDb ID: ")}' if tmdb_id else ""
+            tvdb_id = next((guid.id for guid in guids if "tvdb://" in guid.id), None)
+            tvdb_label = f' | {tvdb_id.replace("tvdb://", "TVDb ID: ")}' if tvdb_id else ""
+            imdb_id = next((guid.id for guid in guids if guid.id.startswith("imdb://")), None)
+            imdb_label = f' | {imdb_id.replace("imdb://", "IMDb ID: ")}' if imdb_id else ""
+
+        accepted.append(f"{item_title}{rkey_label}{tmdb_label}{tvdb_label}{imdb_label}")
+
+    if discarded:
+        logger.debug("")
+        logger.debug(f"Discarded {len(discarded)} item{'' if len(discarded) == 1 else 's'} for the following reasons")
+        for i, message in enumerate(discarded, 1):
+            logger.debug(f"({i}/{len(discarded)}) {message}")
+
+    if accepted:
+        logger.info("")
+        logger.info(f"Successfully loaded {len(accepted)} item{'' if len(accepted) == 1 else 's'} from {library.title if library else 'this library'}")
+        for i, message in enumerate(accepted, 1):
+            logger.info(f"({i}/{len(accepted)}) {message}")
+        logger.info("")
+    else:
+        logger.info("")
+        logger.info(f"None of the target items are present in {library.title if library else 'this library'}")
+
+    return results
 
 
 def item_set(item, item_id):
@@ -685,7 +787,7 @@ def load_files(files_to_load, method, err_type="Config", schedule=None, lib_vars
                     yml_files = glob_filter(os.path.join(file["folder"], "*.yml"))
                     yml_files.extend(glob_filter(os.path.join(file["folder"], "*.yaml")))
                     if yml_files:
-                        current.extend([("File", yml) for yml in yml_files])
+                        current.extend(("File", yml) for yml in sorted(yml_files, key=lambda path: (path.casefold(), path)))
                     else:
                         logger.error(f"{err_type} Error: No YAML (.yml,.yaml) files found in {file['folder']}")
 
