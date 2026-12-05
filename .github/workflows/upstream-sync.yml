@@ -23,14 +23,25 @@
 # is the single most likely way for a sync to go wrong; that file is what
 # actually guards against it.
 #
-# A conflict, or a clean merge that fails a gate, is handed to necro's
-# `cicd-medic` Thesean. It resolves the merge on a branch and re-dispatches this
-# workflow with `resolved_branch`, so its result is re-gated here from scratch
-# rather than taken on its word. If that run fails too, or the handoff itself
-# fails, the alert goes to Rob on Discord.
-#
-# Nothing here deploys. The media host pins an explicit SHA in KOMETA_REF, so
-# upstream code reaches Plex only when someone bumps that and runs deploy.sh.
+# Anything that needs a fix is handed to necro's kometa-sync pipeline as a
+# `kometa-sync.handoff.v1` event (contract: apps/necronomicode/backend/src/app/
+# kometa-sync/contract in the monorepo; fixtures copied to
+# tests/fixtures/kometa-sync). An Opus resolver plans and resolves the merge on
+# `upstream-sync/resolved-*`, a cold reviewer approves it, and necro re-dispatches
+# this workflow with `resolved_branch`, so the result is re-gated here from
+# scratch rather than taken on its word. Every code failure goes back to the
+# agents, never to a person:
+#   conflict           the trial merge conflicts
+#   gates-failed       a merge (fresh or resolved) fails a gate, or a resolved
+#                      branch no longer contains nightly
+#   post-land-failure  Fork CI goes red on a landed sync merge (land dispatches
+#                      Fork CI after each push; [skip ci] keeps upstream's new
+#                      workflows from firing on the push itself)
+#   stale              a scheduled run is still behind and necro already holds
+#                      that upstream head: the daily nudge that restarts a stalled
+#                      resolver
+# Discord (SYNC_ALERT_WEBHOOK) only hears about the machinery breaking: the
+# handoff itself failing, or a job dying.
 
 name: Upstream Sync
 
@@ -42,6 +53,12 @@ on:
     # GitHub runs scheduled workflows ONLY from the repository's default branch,
     # so this file has to live on the default branch to fire at all.
     - cron: "20 5 * * *"
+  # Fork CI on nightly after a land (land dispatches it); a red result on a sync
+  # merge is a post-land-failure handoff.
+  workflow_run:
+    workflows: ["Fork CI"]
+    types: [completed]
+    branches: [nightly]
   workflow_dispatch:
     inputs:
       resolved_branch:
@@ -62,19 +79,19 @@ env:
   RESOLVED: ${{ inputs.resolved_branch }}
   # In-cluster address of necronomicode; the kometa-sync pod reaches it directly.
   NECRO_URL: http://necronomicode.necronomicode.svc.cluster.local
-  THESEAN: cicd-medic
 
 jobs:
   # Untrusted: runs the repository's own code, so it gets no secrets and a
   # read-only token. Ends green whether or not the merge is landable; `state`
   # says which, and the jobs below act on it.
   gate:
-    if: github.repository == 'raleesound/Kometa'
+    if: github.repository == 'raleesound/Kometa' && github.event_name != 'workflow_run'
     runs-on: kometa-ci
     outputs:
       state: ${{ steps.merge.outputs.state }}
       base: ${{ steps.merge.outputs.base }}
       target: ${{ steps.merge.outputs.target }}
+      upstream: ${{ steps.fetch.outputs.upstream }}
       behind: ${{ steps.fetch.outputs.behind }}
       conflicted: ${{ steps.merge.outputs.conflicted }}
       failed: ${{ steps.gates.outputs.failed }}
@@ -92,6 +109,7 @@ jobs:
           git fetch --no-tags upstream "$BRANCH"
           behind=$(git rev-list --count "HEAD..upstream/$BRANCH")
           echo "behind=$behind" >> "$GITHUB_OUTPUT"
+          echo "upstream=$(git rev-parse "upstream/$BRANCH")" >> "$GITHUB_OUTPUT"
           echo "Behind upstream/$BRANCH by $behind commit(s)."
 
       - name: Trial-merge upstream, or take the resolved branch
@@ -107,9 +125,11 @@ jobs:
             git fetch --no-tags origin "$RESOLVED"
             # A resolution must build on what nightly is now, or landing it would
             # silently discard whatever reached nightly after it was made.
+            # That goes back to the resolver to redo, like any failed gate.
             if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
-              echo "::error::$RESOLVED does not contain the current $BRANCH; it must be redone on top of it"
-              exit 1
+              echo "::warning::$RESOLVED does not contain the current $BRANCH; it must be redone on top of it"
+              echo "state=rejected" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
             git checkout -q --detach FETCH_HEAD
             echo "target=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -153,7 +173,7 @@ jobs:
   # nothing the gate's code left behind is here. It lands the commit the gate
   # tested, identified by SHA.
   land:
-    if: github.repository == 'raleesound/Kometa' && needs.gate.outputs.state == 'ready' && needs.gate.outputs.failed == ''
+    if: github.repository == 'raleesound/Kometa' && github.event_name != 'workflow_run' && needs.gate.outputs.state == 'ready' && needs.gate.outputs.failed == ''
     needs: gate
     runs-on: kometa-sync
     steps:
@@ -202,52 +222,109 @@ jobs:
           fi
           echo "Landed on $BRANCH: $(git log -1 --format=%h)."
 
-  # Hands a conflict, or a clean merge that fails a gate, to necro's `cicd-medic`
-  # Thesean. It resolves the merge on a branch and re-dispatches this workflow
-  # with `resolved_branch`, so its result is re-gated from scratch rather than
-  # taken on its word. A resolved branch that still fails is not handed back.
+      # [skip ci] kept Fork CI off the push; run it now on what landed. A red
+      # result comes back to this workflow (workflow_run) as post-land-failure.
+      - name: Run Fork CI on the landed commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: gh workflow run fork-ci.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH"
+
+  # Hands anything that needs a fix to necro (kometa-sync.handoff.v1). A resolved
+  # branch that fails goes back too: the resolver redoes it, and necro counts the
+  # bounces. On a scheduled run whose upstream head necro already holds (deduped),
+  # a `stale` event follows, which restarts a stalled resolver.
   handoff:
-    if: github.repository == 'raleesound/Kometa' && inputs.resolved_branch == '' && (needs.gate.outputs.state == 'conflict' || (needs.gate.outputs.state == 'ready' && needs.gate.outputs.failed != ''))
+    if: github.repository == 'raleesound/Kometa' && github.event_name != 'workflow_run' && (needs.gate.outputs.state == 'conflict' || needs.gate.outputs.state == 'rejected' || (needs.gate.outputs.state == 'ready' && needs.gate.outputs.failed != ''))
     needs: gate
     runs-on: kometa-sync
     steps:
       - name: Hand the merge to necro
         env:
-          TOKEN: ${{ secrets.NECRONOMICODE_INTERNAL_TOKEN }}
+          TOKEN: ${{ secrets.NECRO_KOMETA_SYNC_TOKEN }}
           STATE: ${{ needs.gate.outputs.state }}
+          BASE: ${{ needs.gate.outputs.base }}
+          UPSTREAM_SHA: ${{ needs.gate.outputs.upstream }}
           CONFLICTED: ${{ needs.gate.outputs.conflicted }}
           FAILED: ${{ needs.gate.outputs.failed }}
           BEHIND: ${{ needs.gate.outputs.behind }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ "$STATE" = "conflict" ]; then
-            problem="Merging upstream/$BRANCH conflicts in: $CONFLICTED."
-          else
-            problem="upstream/$BRANCH merges cleanly, but these gates fail on the result: $FAILED."
+          case "$STATE" in
+            conflict) kind=conflict; failed="" ;;
+            rejected) kind=gates-failed; failed="stale-base" ;;
+            *) kind=gates-failed; failed="$FAILED" ;;
+          esac
+          event() {  # kind conflicted(comma-separated) failed(space-separated) -> JSON body
+            jq -n --arg kind "$1" --arg conflicted "$2" --arg failed "$3" \
+              --arg repo "$GITHUB_REPOSITORY" --arg branch "$BRANCH" --arg base "$BASE" \
+              --arg target "$UPSTREAM_SHA" --arg behind "$BEHIND" --arg run "$RUN_URL" --arg resolved "$RESOLVED" \
+              '{schema: "kometa-sync.handoff.v1", kind: $kind, repo: $repo, prodBranch: $branch,
+                upstreamRef: ("upstream/" + $branch), baseSha: $base, targetSha: $target,
+                behind: ($behind | tonumber), runUrl: $run,
+                conflicted: ($conflicted | split(",") | map(select(. != "")) | .[:32]),
+                failed: ($failed | split(" ") | map(select(. != "")) | .[:32]),
+                resolvedBranch: (if $resolved == "" then null else $resolved end), landedSha: null}'
+          }
+          post() {  # body -> response in $RUNNER_TEMP/resp.json; 503 means necro is paused or NATS is down: retry
+            for attempt in 1 2 3; do
+              code=$(printf '%s' "$1" | curl -sS -o "$RUNNER_TEMP/resp.json" -w '%{http_code}' -X POST \
+                -H 'Content-Type: application/json' -H "x-kometa-sync-token: $TOKEN" \
+                --data-binary @- "$NECRO_URL/api/kometa-sync/v1/events") || code=000
+              [ "$code" = 202 ] && return 0
+              echo "::warning::necro answered $code (attempt $attempt): $(head -c 300 "$RUNNER_TEMP/resp.json" 2>/dev/null)"
+              case "$code" in 503|000) sleep 60 ;; *) break ;; esac
+            done
+            echo "::error::handing to necro failed with $code"
+            return 1
+          }
+          post "$(event "$kind" "$CONFLICTED" "$failed")"
+          echo "Handed to necro as $kind: $(cat "$RUNNER_TEMP/resp.json")"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(jq -r .deduped "$RUNNER_TEMP/resp.json")" = true ]; then
+            post "$(event stale "" "")"
+            echo "Still behind on a head necro already holds; sent stale: $(cat "$RUNNER_TEMP/resp.json")"
           fi
-          branch="upstream-sync/resolved-$(date -u +%Y%m%d)"
-          content=$(cat <<MSG
-          Kometa fork upstream sync needs a fix. $problem Behind upstream by $BEHIND commit(s). Run: $RUN_URL
 
-          Repository: https://github.com/$GITHUB_REPOSITORY (a fork of Kometa-Team/Kometa).
-
-          1. Clone it, check out \`$BRANCH\`, add upstream $UPSTREAM and merge \`upstream/$BRANCH\`.
-          2. Keep BOTH sides' intent. Read tests/test_fork_invariants.py first: it lists every feature this fork owns and is the spec for what must still work. Never edit or weaken it to make a failure go away. Where upstream restructured code we changed, reapply our change in the new structure.
-          3. Make these pass: black --check, isort --check-only, flake8 (--max-line-length=256 --extend-ignore=E203,W503) over modules/ tests/ *.py; python -m pytest tests/ -q; python scripts/pyright_baseline.py --check. Leave no conflict markers anywhere.
-          4. Push the result to the branch \`$branch\` (never push $BRANCH itself), then run: gh workflow run upstream-sync.yml -R $GITHUB_REPOSITORY -f resolved_branch=$branch
-          That run re-gates your branch and lands it. If a conflict needs a decision only Rob can make, stop and report which file and what the competing intents are instead of guessing.
-          MSG
-          )
-          jq -n --arg c "$content" '{content: $c}' |
-            curl -fsS -X POST -H 'Content-Type: application/json' \
-              -H "x-necronomicode-internal-token: $TOKEN" \
-              --data-binary @- "$NECRO_URL/api/theseans/$THESEAN/messages"
-          echo
-          echo "Handed to necro's $THESEAN."
+  # Fork CI went red on nightly. If the red commit is a sync merge, the resolver
+  # owns it; anything else is an ordinary nightly failure and not this workflow's.
+  post-land:
+    if: github.repository == 'raleesound/Kometa' && github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure'
+    runs-on: kometa-sync
+    steps:
+      - name: Hand a red landed sync to necro
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ secrets.NECRO_KOMETA_SYNC_TOKEN }}
+          LANDED: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          subject=$(gh api "repos/$GITHUB_REPOSITORY/commits/$LANDED" -q '.commit.message' | head -1)
+          if [ "$subject" != "Merge upstream/$BRANCH into $BRANCH" ]; then
+            echo "Red Fork CI on $LANDED is not a sync merge ($subject); nothing to hand off."
+            exit 0
+          fi
+          base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$LANDED" -q '.parents[0].sha')
+          upstream=$(git ls-remote "$UPSTREAM" "refs/heads/$BRANCH" | cut -f1)
+          behind=$(gh api "repos/$GITHUB_REPOSITORY/compare/$LANDED...Kometa-Team:$BRANCH" -q .ahead_by)
+          body=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$BRANCH" --arg base "$base" \
+            --arg target "$upstream" --arg behind "$behind" --arg run "$RUN_URL" --arg landed "$LANDED" \
+            '{schema: "kometa-sync.handoff.v1", kind: "post-land-failure", repo: $repo, prodBranch: $branch,
+              upstreamRef: ("upstream/" + $branch), baseSha: $base, targetSha: $target,
+              behind: ($behind | tonumber), runUrl: $run, conflicted: [], failed: ["fork-ci"],
+              resolvedBranch: null, landedSha: $landed}')
+          for attempt in 1 2 3; do
+            code=$(printf '%s' "$body" | curl -sS -o "$RUNNER_TEMP/resp.json" -w '%{http_code}' -X POST \
+              -H 'Content-Type: application/json' -H "x-kometa-sync-token: $TOKEN" \
+              --data-binary @- "$NECRO_URL/api/kometa-sync/v1/events") || code=000
+            if [ "$code" = 202 ]; then echo "Handed to necro: $(cat "$RUNNER_TEMP/resp.json")"; exit 0; fi
+            echo "::warning::necro answered $code (attempt $attempt): $(head -c 300 "$RUNNER_TEMP/resp.json" 2>/dev/null)"
+            case "$code" in 503|000) sleep 60 ;; *) break ;; esac
+          done
+          echo "::error::handing the red landed sync to necro failed with $code"
+          exit 1
 
   # Runs every time, so a workflow upstream adds is off before its first trigger.
   housekeeping:
-    if: github.repository == 'raleesound/Kometa'
+    if: github.repository == 'raleesound/Kometa' && github.event_name != 'workflow_run'
     runs-on: kometa-sync
     steps:
       - name: Mint a token scoped to this repository
@@ -277,52 +354,49 @@ jobs:
             done
           done < "$RUNNER_TEMP/active.tsv"
 
-  # Issues are disabled on this fork, so the alert goes to Discord. It must reach a
-  # human: this workflow's whole failure mode is going quiet while the fork drifts.
-  # Also what ends a stuck run red, so the run list never shows an unlanded merge
-  # as green.
+  # Issues are disabled on this fork, so a broken pipeline is reported on Discord.
+  # Code failures never are: those went to necro above. Only the machinery
+  # breaking reaches a person: the handoff itself failing, or a job dying. A
+  # handed-off merge still ends the run red, so the run list never shows an
+  # unlanded merge as green.
   alert:
     if: always() && github.repository == 'raleesound/Kometa'
-    needs: [gate, land, handoff, housekeeping]
+    needs: [gate, land, handoff, post-land, housekeeping]
     runs-on: kometa-sync
     steps:
-      - name: Report a sync that needs a human
+      - name: Report a broken sync pipeline
         env:
           WEBHOOK: ${{ secrets.SYNC_ALERT_WEBHOOK }}
           STATE: ${{ needs.gate.outputs.state }}
           FAILED: ${{ needs.gate.outputs.failed }}
           BEHIND: ${{ needs.gate.outputs.behind }}
-          RESULTS: ${{ needs.gate.result }} ${{ needs.land.result }} ${{ needs.handoff.result }} ${{ needs.housekeeping.result }}
-          HANDOFF: ${{ needs.handoff.result }}
+          RESULTS: ${{ needs.gate.result }} ${{ needs.land.result }} ${{ needs.handoff.result }} ${{ needs.post-land.result }} ${{ needs.housekeeping.result }}
+          HANDOFF: ${{ needs.handoff.result }} ${{ needs.post-land.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           case " $RESULTS " in *" failure "*|*" cancelled "*) broken=1 ;; *) broken=0 ;; esac
-          stuck=0
-          if [ "$STATE" = "conflict" ] || [ -n "$FAILED" ]; then stuck=1; fi
-          if [ "$broken" = 0 ] && [ "$stuck" = 0 ]; then
+          handed=0
+          case "$STATE" in conflict|rejected) handed=1 ;; esac
+          if [ -n "$FAILED" ]; then handed=1; fi
+          if [ "$broken" = 0 ] && [ "$handed" = 0 ]; then
             echo "Sync healthy (state: ${STATE:-none})."
             exit 0
           fi
-          if [ -n "$RESOLVED" ] && [ -n "$FAILED" ]; then
-            cause="necro's resolution on \`$RESOLVED\` still fails: $FAILED. Nothing was pushed."
-          elif [ "$HANDOFF" = "failure" ]; then
-            cause="The merge needs fixing and handing it to necro's $THESEAN failed. Nothing was pushed."
-          elif [ "$broken" = 1 ]; then
-            cause="A job failed (gate, token, land, workflow disabling). See the run log."
-          else
-            cause="The merge did not land and was handed to necro's $THESEAN, which has not resolved it yet."
+          if [ "$broken" = 0 ]; then
+            echo "::error::The merge did not land; it was handed to necro's kometa-sync resolver."
+            exit 1
           fi
-          # A merge that was handed off successfully is the agent's to fix; only the
-          # cases a human must see go to Discord, but the run still ends red below.
-          if [ "$broken" = 1 ] || { [ -n "$RESOLVED" ] && [ -n "$FAILED" ]; }; then
-            msg="**Kometa fork upstream sync needs a human.** $cause Behind upstream by **${BEHIND:-?}** commit(s). <$RUN_URL>"
-            echo "$msg"
-            if [ -z "$WEBHOOK" ]; then
-              echo "::error::SYNC_ALERT_WEBHOOK is not set, so this alert reached nobody"
-              exit 1
-            fi
-            jq -n --arg c "$msg" '{content: $c, allowed_mentions: {parse: []}}' |
-              curl -fsS -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK"
+          case " $HANDOFF " in
+            *" failure "*) cause="Handing the sync to necro failed, so no agent has it. Nothing was pushed." ;;
+            *) cause="A job failed (gate, token, land, workflow disabling). See the run log." ;;
+          esac
+          msg="**Kometa fork upstream sync is broken.** $cause Behind upstream by **${BEHIND:-?}** commit(s). <$RUN_URL>"
+          echo "$msg"
+          if [ -z "$WEBHOOK" ]; then
+            echo "::error::SYNC_ALERT_WEBHOOK is not set, so this alert reached nobody"
+            exit 1
           fi
+          jq -n --arg c "$msg" '{content: $c, allowed_mentions: {parse: []}}' |
+            curl -fsS -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK"
           echo "::error::$cause"
           exit 1

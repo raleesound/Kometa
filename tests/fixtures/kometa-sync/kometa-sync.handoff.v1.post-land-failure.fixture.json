@@ -1,0 +1,17 @@
+{
+  "schema": "kometa-sync.handoff.v1",
+  "kind": "post-land-failure",
+  "repo": "raleesound/Kometa",
+  "prodBranch": "nightly",
+  "upstreamRef": "upstream/nightly",
+  "baseSha": "3f9c2a1b7d4e5f60718293a4b5c6d7e8f9012345",
+  "targetSha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "behind": 0,
+  "runUrl": "https://github.com/raleesound/Kometa/actions/runs/19876543210",
+  "conflicted": [],
+  "failed": [
+    "pytest"
+  ],
+  "resolvedBranch": "upstream-sync/resolved-20261205",
+  "landedSha": "0f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6"
+}
