@@ -343,6 +343,7 @@ RAW_HTTP_ALLOWED = {
     ("spotify_chart.py", "Session"): "fallback session for Spotify's public charts, never Plex",
     ("integrity.py", "Session"): "fetches upstream source hashes from GitHub, never Plex",
     ("exhaustive_reconcile.py", "Session"): "timeout-bounded session for Radarr, never Plex",
+    ("streams.py", "post"): "fire-and-forget wake-up POST to the configured stream_notify_url, never Plex",
 }
 RAW_HTTP_CALLS = {"get", "put", "post", "delete", "patch", "head", "request", "Session", "session"}
 

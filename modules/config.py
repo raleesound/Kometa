@@ -4,7 +4,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-from modules import lidarr, operations, people_posters, plex_pacer, radarr, sonarr, util
+from modules import lidarr, operations, people_posters, plex_pacer, radarr, sonarr, streams, util
 from modules.anidb import AniDB
 from modules.anilist import AniList
 from modules.apprise_notify import AppriseNotify
@@ -338,6 +338,7 @@ class ConfigFile:
         self.metadata_only = attrs["metadata_only"] if "metadata_only" in attrs else False
         self.operations_only = attrs["operations_only"] if "operations_only" in attrs else False
         self.overlays_only = attrs["overlays_only"] if "overlays_only" in attrs else False
+        self.stream_dry_run = attrs.get("stream_dry_run", False)
         # --run-items: restrict library operations to these Plex rating keys instead of the whole
         # library, so a newly imported item can have its operations applied without a full sweep.
         self.run_items = []
@@ -1561,6 +1562,10 @@ class ConfigFile:
                 "search": check_for_attribute(self.data, "search", parent="radarr", var_type="bool", default=False),
                 "radarr_path": check_for_attribute(self.data, "radarr_path", parent="radarr", default_is_none=True),
                 "plex_path": check_for_attribute(self.data, "plex_path", parent="radarr", default_is_none=True),
+                "skip_streams": check_for_attribute(self.data, "skip_streams", parent="radarr", var_type="bool", default=False, save=False),
+                "stream_tag": check_for_attribute(self.data, "stream_tag", parent="radarr", default=streams.STREAM_TAG, save=False),
+                "stream_limit": check_for_attribute(self.data, "stream_limit", parent="radarr", var_type="int", default=streams.STREAM_LIMIT, save=False),
+                "stream_notify_url": check_for_attribute(self.data, "stream_notify_url", parent="radarr", var_type="url", default_is_none=True, save=False),
             }
             self.general["sonarr"] = {
                 "url": check_for_attribute(self.data, "url", parent="sonarr", var_type="url", default_is_none=True),
@@ -2687,6 +2692,10 @@ class ConfigFile:
                                     default_is_none=True,
                                     save=False,
                                 ),
+                                "skip_streams": check_for_attribute(lib, "skip_streams", parent="radarr", var_type="bool", default=self.general["radarr"]["skip_streams"], save=False),
+                                "stream_tag": check_for_attribute(lib, "stream_tag", parent="radarr", default=self.general["radarr"]["stream_tag"], save=False),
+                                "stream_limit": check_for_attribute(lib, "stream_limit", parent="radarr", var_type="int", default=self.general["radarr"]["stream_limit"], save=False),
+                                "stream_notify_url": check_for_attribute(lib, "stream_notify_url", parent="radarr", var_type="url", default=self.general["radarr"]["stream_notify_url"], default_is_none=True, save=False),
                             },
                         )
                     except Failed as e:

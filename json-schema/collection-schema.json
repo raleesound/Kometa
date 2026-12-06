@@ -1278,6 +1278,7 @@
                 "smart_url": { "type": "string", "description": "Raw Plex smart-collection URL (advanced/legacy use)." },
 
                 "radarr_add_missing": { "type": "boolean" },
+                "radarr_skip_streams": { "type": "boolean", "description": "Jellyfin and Emby movie libraries only: true keeps this collection's missing movies out of the stream-only fill. Ignored on Plex." },
                 "radarr_add_missing_initial": { "type": "integer", "minimum": 0, "description": "How many items this collection may add to Radarr via add_missing in its first 7 days. Requires radarr_add_missing_per_week." },
                 "radarr_add_missing_per_week": { "type": "integer", "minimum": 0, "description": "How many items this collection may add to Radarr via add_missing per rolling 7 days after its first week. Requires radarr_add_missing_initial." },
                 "radarr_add_missing_ledger_tag": { "type": "string", "pattern": "^[A-Za-z0-9-]+$", "description": "Radarr tag added to everything this collection adds; the drip counts it. Alone it marks the list exempt (tagged, not limited). Defaults to kl-<collection name slug>." },
