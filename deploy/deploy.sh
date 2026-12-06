@@ -122,11 +122,14 @@ echo "==> Building ${BUILT_SHA}"
 # Dockerfile expects, with a tag upstream does not publish. Docker resolves the
 # local tag, and we avoid patching the Dockerfile (keeping the merge bot's job
 # trivial).
-docker build -f "$SRC_DIR/Dockerfile.base" -t "${IMAGE}:base" "$SRC_DIR"
+# Upstream keeps the base under docker/ (it was at the repo root until 2026-11).
+docker build -f "$SRC_DIR/docker/Dockerfile.base" -t "${IMAGE}:base" "$SRC_DIR"
 docker tag "${IMAGE}:base" kometateam/kometa:forkbase
 docker build -f "$SRC_DIR/Dockerfile" \
   --build-arg BASE_TAG=forkbase \
   --build-arg BRANCH_NAME="${BRANCH_NAME}" \
+  --build-arg KOMETA_GIT_SHA="${BUILT_SHA}" \
+  --build-arg KOMETA_VERSION="$(tr -d '[:space:]' < "$SRC_DIR/VERSION")" \
   -t "${IMAGE}:${BUILT_SHA}" -t "${IMAGE}:local" "$SRC_DIR"
 
 # Assert we actually built on OUR base, not upstream's published one.
@@ -144,11 +147,16 @@ if [[ "$APP_BASE" != "$BASE_FIRST" ]]; then
   exit 1
 fi
 
-# Guard: upstream's .dockerignore excludes `venv` but NOT `.venv`, and the
-# Dockerfile is `COPY . /`. A stray .venv in the source tree gets baked into
-# the image root. Fail loudly rather than shipping a 300MB surprise.
-if docker run --rm --entrypoint sh "${IMAGE}:local" -c '[ -d /.venv ]'; then
-  echo "FATAL: /.venv leaked into the image — check .dockerignore" >&2
+# The base installs the dependencies into /.venv, and python3 resolves there
+# (PATH), which the trigger's `--entrypoint python3` relies on. A .venv in the
+# source tree must never be COPY'd over it, so upstream's .dockerignore has to
+# keep excluding it.
+if ! grep -qxF '.venv' "$SRC_DIR/.dockerignore"; then
+  echo "FATAL: $SRC_DIR/.dockerignore no longer excludes .venv" >&2
+  exit 1
+fi
+if ! docker run --rm --entrypoint python3 "${IMAGE}:local" -c 'import sys, plexapi; assert sys.prefix == "/.venv", sys.prefix'; then
+  echo "FATAL: python3 in the image is not the /.venv the base built" >&2
   exit 1
 fi
 
