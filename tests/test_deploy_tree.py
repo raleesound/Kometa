@@ -165,7 +165,10 @@ def _preflight(tmp_path, env_lines, jf_dir=None, members=True):
     jf = jf_dir if jf_dir is not None else str(tmp_path / "jf")
     cmd = f'source "{DEPLOY / "jf-preflight.sh"}"; jf_preflight'
     return subprocess.run(
-        ["bash", "-c", cmd], capture_output=True, text=True, check=False,
+        ["bash", "-c", cmd],
+        capture_output=True,
+        text=True,
+        check=False,
         env={"PATH": "/usr/bin:/bin", "CONFIG_DIR": str(plex), "CONFIG_DIR_JF": jf, "JF_ENV_FILE": str(env)},
     )
 
