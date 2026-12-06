@@ -39,6 +39,7 @@ from modules import (
     sonarr,
     spotify_chart,
     stevenlu,
+    streams,
     tautulli,
     textfile,
     timings,
@@ -451,6 +452,7 @@ radarr_details = [
     "radarr_add_missing_initial",
     "radarr_add_missing_per_week",
     "radarr_add_missing_ledger_tag",
+    "radarr_skip_streams",
     "radarr_add_existing",
     "radarr_upgrade_existing",
     "radarr_monitor_existing",
@@ -1522,6 +1524,9 @@ class CollectionBuilder:
         self.item_details = {}
         self.radarr_details = {}
         self.sonarr_details = {}
+        self.streams = False
+        self.stream_missing = []
+        self.stream_release = {}
         self.seerr_details = {"add_missing": False, "add_existing": False, "instance": "standard", "overrides": {}}
         self.missing_movies = []
         self.missing_shows = []
@@ -2227,6 +2232,7 @@ class CollectionBuilder:
             self.sonarr_details["add_existing"] = False
 
         self._validate_add_budgets()
+        self.streams = self._streams_apply()
 
         if (self.radarr_details["add_existing"] or self.sonarr_details["add_existing"]) and not self.parts_collection:
             self.item_details["add_existing"] = True
@@ -2246,7 +2252,7 @@ class CollectionBuilder:
 
         self.do_report = not self.config.no_report and (self.details["save_report"])
         self.do_missing = not self.config.no_missing and (
-            self.details["show_missing"] or self.do_report or (self.library.Radarr and self.radarr_details["add_missing"]) or (self.library.Sonarr and self.sonarr_details["add_missing"]) or self.seerr_details["add_missing"]
+            self.details["show_missing"] or self.do_report or (self.library.Radarr and self.radarr_details["add_missing"]) or (self.library.Sonarr and self.sonarr_details["add_missing"]) or self.seerr_details["add_missing"] or self.streams
         )
         if self.build_collection or self.music_playlist_smart:
             if self.obj is not None and ((self.smart and not self.obj.smart) or (not self.smart and self.obj.smart)):
@@ -2583,6 +2589,7 @@ class CollectionBuilder:
             "radarr_search",
             "radarr_monitor",
             "radarr_ignore_cache",
+            "radarr_skip_streams",
         ]:
             self.radarr_details[method_name[7:]] = util.parse(self.Type, method_name, method_data, datatype="bool")
         elif method_name in ["radarr_add_missing_initial", "radarr_add_missing_per_week"]:
@@ -5997,6 +6004,8 @@ class CollectionBuilder:
                 current_title = f"{movie.title} ({movie.release_date.year})" if movie.release_date else movie.title
                 if self.check_missing_filters(missing_id, True, tmdb_item=movie, check_released=self.details["missing_only_released"]):
                     missing_movies_with_names.append((current_title, missing_id))
+                    if getattr(self, "streams", False):
+                        self.stream_release[missing_id] = movie.release_date
                     self.missing_passed_movies.append(missing_id)
                     if self.details["show_missing"] is True:
                         logger.info(f"{i}/{total_ids} {self.name} {self.Type} | ? | {current_title} (TMDb: {missing_id})")
@@ -6011,6 +6020,8 @@ class CollectionBuilder:
                         logger.ghost(f"Parsing ID {i}/{total_ids}")
             logger.info("")
             logger.info(f"{len(missing_movies_with_names)} Movie{'s' if len(missing_movies_with_names) > 1 else ''} Missing")
+            if getattr(self, "streams", False):
+                self.stream_missing = list(missing_movies_with_names)
             if len(missing_movies_with_names) > 0:
                 if self.do_report:
                     self.library.add_missing(self.name, missing_movies_with_names, True)
@@ -6214,6 +6225,23 @@ class CollectionBuilder:
         except Exception as e:  # a dropped connection must not take the collection's record write down with it
             logger.stacktrace()
             logger.error(f"Radarr Exhaustive ({tag}): left every tag as it was ({type(e).__name__}: {e})")
+
+    def _streams_apply(self):
+        """Stream-only fill: a movie collection in a Jellyfin/Emby library whose missing movies Radarr does not add. Plex and Silo ignore it."""
+        skip = self.radarr_details.pop("skip_streams", None)
+        if self.playlist or self.smart_url or self.collectionless or not self.library.Radarr or not streams.applies(self.library):
+            return False
+        if skip is None:
+            skip = self.library.Radarr.skip_streams
+        return not skip and not self.radarr_details["add_missing"] and not self.exhaustive
+
+    def record_streams(self):
+        """Hand this run's missing movies and list to the run's stream pool. A collection that never gets here holds its streamed movies' tags."""
+        pool = getattr(self.config, "stream_pool", None)
+        # Without missing ids (--no-missing) this run cannot say what left the list.
+        if pool is None or not getattr(self, "streams", False) or not self.do_missing:
+            return
+        pool.record(self.library, self.name, self.stream_missing, self.stream_release, self._list_ids(True), blocked=bool(self.budget_blockers))
 
     def _validate_add_budgets(self):
         for arr_name, arr_details in (("radarr", self.radarr_details), ("sonarr", self.sonarr_details)):
