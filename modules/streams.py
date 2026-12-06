@@ -26,6 +26,7 @@ import json
 import os
 import tempfile
 import time
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
@@ -128,7 +129,7 @@ class Plan:
     per_collection: dict = field(default_factory=dict)  # key -> {"missing", "streaming", "chosen", "deferred", "skipped"}
 
 
-def plan_streams(entries, state, limit, today, skip=frozenset()):
+def plan_streams(entries, state, limit, today, skip: AbstractSet[int] = frozenset()):
     """Order this run's stream quota. Deterministic for the same input.
 
     entries: Entry list.
