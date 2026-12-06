@@ -373,3 +373,44 @@ def test_plexapi_server_is_only_built_with_the_paced_session():
                 session = next((kw.value for kw in node.keywords if kw.arg == "session"), None)
                 calls.append((path.name, ast.unparse(session) if session is not None else None))
     assert calls == [("plex.py", "self.session")]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Per-library summary in meta.log
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def test_each_library_logs_only_its_own_writes(paced):
+    library = SimpleNamespace(write_pacer=paced.pacer)
+    paced.session.put(f"{PLEX}/earlier-library")
+    start = plex_pacer.library_start(library)
+    paced.adapter.duration = 3.0
+    paced.session.put(f"{PLEX}/a")
+    paced.adapter.status = 500
+    paced.adapter.duration = 0.1
+    paced.session.put(f"{PLEX}/b")
+    logged = []
+    plex_pacer.log_library(library, start, logged.append)
+    assert logged == ["Plex write pacing: 2 writes, 1 slow, 1 failed, 7.0s spent waiting"]
+
+
+def test_library_summary_is_a_no_op_without_a_pacer_or_with_pacing_off(paced):
+    logged = []
+    jellyfin = SimpleNamespace()
+    plex_pacer.log_library(jellyfin, plex_pacer.library_start(jellyfin), logged.append)
+    paced.pacer.configure(write_delay=0, write_slow_threshold=1, write_backoff_factor=0)
+    plex = SimpleNamespace(write_pacer=paced.pacer)
+    plex_pacer.log_library(plex, plex_pacer.library_start(plex), logged.append)
+    assert logged == []
+
+
+def test_run_libraries_logs_the_summary_after_every_library():
+    """kometa.py cannot be imported in tests, so check its per-library loop calls the helpers around the try block."""
+    tree = ast.parse((MODULES.parent / "kometa.py").read_text(encoding="utf-8"))
+    run_libraries = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "run_libraries")
+    loop = next(node for node in ast.walk(run_libraries) if isinstance(node, ast.For) and ast.unparse(node.iter) == "config.libraries")
+    calls = [ast.unparse(stmt) for stmt in loop.body if isinstance(stmt, (ast.Assign, ast.Expr))]
+    assert "pacing_start = plex_pacer.library_start(library)" in calls
+    assert calls[-1] == "plex_pacer.log_library(library, pacing_start, logger.info)"
+    tries = [index for index, stmt in enumerate(loop.body) if isinstance(stmt, ast.Try)]
+    assert tries and tries[-1] == len(loop.body) - 2, "the summary must follow the try/except so a failed library still logs it"

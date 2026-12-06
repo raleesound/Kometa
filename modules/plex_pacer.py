@@ -116,8 +116,28 @@ class PlexWritePacer:
             self.slow_writes += 1
         self.next_write_at = self._clock() + self.gap_after(duration, failed=failed)
 
-    def summary(self):
-        return f"{self.writes} writes, {self.slow_writes} slow, {self.failed_writes} failed, {self.waited:.1f}s spent waiting"
+    def counters(self):
+        """Running totals, to pass back to ``summary(since=...)`` for the writes of one library run."""
+        return (self.writes, self.slow_writes, self.failed_writes, self.waited)
+
+    def summary(self, since=None):
+        writes, slow, failed, waited = (now - before for now, before in zip(self.counters(), since or (0, 0, 0, 0.0)))
+        return f"{writes} writes, {slow} slow, {failed} failed, {waited:.1f}s spent waiting"
+
+
+def library_start(library):
+    """Snapshot a library's pacer before its run, or None for a library without one (Jellyfin, Emby, Silo)."""
+    pacer = getattr(library, "write_pacer", None)
+    return None if pacer is None else pacer.counters()
+
+
+def log_library(library, start, log):
+    """Log what the pacer did during one library's run. Several libraries on one Plex server share a pacer, so this
+    reports the difference from ``start``. Does nothing for a library without a pacer or with pacing off."""
+    pacer = getattr(library, "write_pacer", None)
+    if pacer is None or start is None or not pacer.enabled:
+        return
+    log(f"Plex write pacing: {pacer.summary(since=start)}")
 
 
 def _host_key(url):
