@@ -19,15 +19,16 @@
 ##     and delete_collections on it would remove boxes the Movies library keeps.
 ##   - operations / overlays / remove_overlays: ratings and artwork writes stay on Plex
 ##     (artwork lock hazard on Jellyfin, see artifacts FINDINGS.md).
+##   - config/movies/subgenres.yml: all 29 entries are build_collection: false with item_genre, so
+##     it builds no collections and only writes (and locks) Genres on movies. Plexyfin never synced
+##     genres; adding them on Jellyfin is a separate decision.
 ##   - playlist_files: Plexyfin syncs no playlists and a Jellyfin playlist sync to every
 ##     user is new surface. Decide separately.
 ##   - plex / tautulli / webhooks blocks: not used by Jellyfin libraries.
 ##
 ## DEPENDENCY: many collection files carry radarr_add_missing / sonarr_add_missing (130 and 4
-## collections on prod). With no radarr:/sonarr: block those collections fail to build
-## ("Service Error") until the fix that makes radarr_* / sonarr_* collection keys a no-op when
-## the service is not configured lands (branch fix/jf-arr-keys-noop). Do not wire this
-## config in before that fix is on nightly and in KOMETA_REF.
+## collections on prod). Without a radarr:/sonarr: block they build only with #49 (radarr_* /
+## sonarr_* collection keys become a logged no-op), so KOMETA_REF must include #49.
 
 media_servers:
   jellyfin:
@@ -122,7 +123,6 @@ libraries:
     - file: config/movies/letterboxd-seeds.yml
     - file: config/movies/franchise-collections.yml
     - file: config/movies/monthly.yml
-    - file: config/movies/subgenres.yml
     - file: config/movies/letterboxd-migraine-core.yml
     - file: config/movies/letterboxd-giallo.yml
     - file: config/movies/letterboxd-taskmaster-standup.yml
@@ -163,8 +163,10 @@ settings:
   show_asset_not_needed: true
   # custom order is applied on Jellyfin as DisplayOrder=Default plus member order.
   default_collection_order: custom
-  # append never removes members. A collection that must lose members or disappear needs
-  # sync_mode: sync on it, or a delete_collections operation (see the handover runbook).
+  # Global default only. About 118 collections set sync_mode: sync themselves (letterboxd-*,
+  # franchise, ...), so the first run removes members those builders no longer return: expected.
+  # minimum_items 1 + delete_below_minimum mirror the Plex config: a collection that resolves to
+  # zero items is deleted, so never run while a Jellyfin library scan is in progress.
   sync_mode: append
   minimum_items: 1
   delete_below_minimum: true
