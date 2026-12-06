@@ -100,11 +100,28 @@ def test_every_kometa_container_can_tell_the_bridge():
     # the import trigger runs scoped rebuilds in its own container. A container started
     # without the bridge env silently skips the push.
     text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
-    blocks = [b for b in text.split("docker run -d")[1:] if '"${IMAGE}:local"' in b]
+    # kometa-jf is the Jellyfin run: no live_watch push, so no bridge env.
+    blocks = [b for b in text.split("docker run -d")[1:] if '"${IMAGE}:local"' in b and "--name kometa-jf" not in b]
     assert len(blocks) >= 2
     for block in blocks:
         assert '-e LB_BRIDGE_URL="${LB_BRIDGE_URL}"' in block, block
         assert '--env-file "${BRIDGE_ENV_FILE}"' in block, block
+
+
+def test_kometa_jf_is_opt_in_and_guarded():
+    text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    assert 'CONFIG_DIR_JF="${CONFIG_DIR_JF:-}"' in text
+    assert "kometa-jf: CONFIG_DIR_JF unset, skipping" in text
+    assert "jf_preflight" in text
+    preflight = (DEPLOY / "jf-preflight.sh").read_text(encoding="utf-8")
+    for key in ("KOMETA_JELLYFIN_URL", "KOMETA_JELLYFIN_TOKEN", "KOMETA_TMDB_APIKEY", "KOMETA_MDBLIST_APIKEY"):
+        assert key in preflight
+    # Both locks are checked before either container is recreated.
+    assert 'require_idle "$RUN_LOCK_JF"' in text
+    once = (DEPLOY / "jf-once.sh").read_text(encoding="utf-8")
+    assert "jf_preflight" in once
+    assert "--name kometa-jf-once" in once and '"$@"' in once
+    assert "CONFIG_DIR_JF" in _env_example_keys()
 
 
 def test_deploy_builds_from_files_that_exist():
@@ -116,3 +133,79 @@ def test_deploy_builds_from_files_that_exist():
     assert {"docker/Dockerfile.base", "Dockerfile", "VERSION", ".dockerignore"} <= referenced, referenced
     missing = sorted(path for path in referenced if not (REPO_ROOT / path).exists())
     assert not missing, f"deploy.sh reads files the source tree does not have: {missing}"
+
+
+@pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync not installed")
+def test_sync_keeps_empty_assets_mountpoint(tmp_path):
+    # In the Jellyfin config dir, movies/assets is an empty host-side mountpoint for the
+    # read-only poster mount. The collection sync must not --delete it.
+    script = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    m = re.search(r"rsync -a --delete (.*?)\"collections/", script, re.DOTALL)
+    assert m, "collection rsync not found in deploy.sh"
+    filters = re.findall(r"--(?:include|exclude|filter)='[^']*'", m.group(1))
+    assert "--filter='protect /assets/'" in filters
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src).mkdir()
+    (src / "a.yml").write_text("x: 1\n")
+    (dst / "assets").mkdir(parents=True)
+    args = [f.replace("'", "") for f in filters]
+    subprocess.run(["rsync", "-a", "--delete", *args, f"{src}/", f"{dst}/"], check=True)
+    assert (dst / "assets").is_dir()
+    assert (dst / "a.yml").is_file()
+
+
+def _preflight(tmp_path, env_lines, jf_dir=None, members=True):
+    plex = tmp_path / "plex"
+    (plex / "members").mkdir(parents=True, exist_ok=True)
+    if members:
+        (plex / "members" / "lb-x.yml").write_text("collections: {}\n")
+    env = tmp_path / ".env.jf"
+    env.write_text("".join(f"{line}\n" for line in env_lines))
+    env.chmod(0o600)
+    jf = jf_dir if jf_dir is not None else str(tmp_path / "jf")
+    cmd = f'source "{DEPLOY / "jf-preflight.sh"}"; jf_preflight'
+    return subprocess.run(
+        ["bash", "-c", cmd],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": "/usr/bin:/bin", "CONFIG_DIR": str(plex), "CONFIG_DIR_JF": jf, "JF_ENV_FILE": str(env)},
+    )
+
+
+GOOD_ENV = ["KOMETA_JELLYFIN_URL=http://jf:8096", "KOMETA_JELLYFIN_TOKEN=tok1", "KOMETA_TMDB_APIKEY=tmdb1", "KOMETA_MDBLIST_APIKEY=mdb1"]
+
+
+def test_jf_preflight_accepts_good_env(tmp_path):
+    r = _preflight(tmp_path, GOOD_ENV)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("sub", ["", "/movies"])
+def test_jf_preflight_refuses_plex_config_dir(tmp_path, sub):
+    r = _preflight(tmp_path, GOOD_ENV, jf_dir=str(tmp_path / "plex") + sub)
+    assert r.returncode == 1
+    assert "must be separate" in r.stderr
+
+
+def test_jf_preflight_refuses_quoted_and_missing_without_values(tmp_path):
+    env = ['KOMETA_JELLYFIN_URL="http://jf:8096"', "KOMETA_JELLYFIN_TOKEN=", "KOMETA_TMDB_APIKEY=tmdb1", "KOMETA_MDBLIST_APIKEY=mdb1"]
+    r = _preflight(tmp_path, env)
+    assert r.returncode == 1
+    assert "KOMETA_JELLYFIN_TOKEN" in r.stderr
+    r = _preflight(tmp_path, ['KOMETA_JELLYFIN_URL="http://jf:8096"', *GOOD_ENV[1:]])
+    assert r.returncode == 1
+    assert "quotes the value of: KOMETA_JELLYFIN_URL" in r.stderr
+    assert "jf:8096" not in r.stderr and "tmdb1" not in r.stderr
+
+
+def test_jf_preflight_refuses_empty_members(tmp_path):
+    r = _preflight(tmp_path, GOOD_ENV, members=False)
+    assert r.returncode == 1
+    assert "members has no" in r.stderr
+
+
+def test_jf_once_refuses_no_args():
+    text = (DEPLOY / "jf-once.sh").read_text(encoding="utf-8")
+    guard = text.index("if [[ $# -eq 0 ]]")
+    assert guard < text.index("docker run")

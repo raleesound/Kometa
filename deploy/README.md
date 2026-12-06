@@ -123,6 +123,49 @@ image) against the same config. To recreate one container without a rebuild,
 run that container's `docker rm -f` + `docker run` block from `deploy.sh` by
 hand, with `.env` sourced — after the lock check above.
 
+## kometa-jf (the Jellyfin run, opt-in)
+
+A second Kometa container, `kometa-jf`, runs `jellyfin/config.yml` against Jellyfin
+with the same image as `kometa`. It exists only when `CONFIG_DIR_JF` is set in `.env`.
+Unset or empty, `deploy.sh` prints `kometa-jf: CONFIG_DIR_JF unset, skipping` and does
+exactly what it did before.
+
+`.env` keys:
+
+- `CONFIG_DIR_JF` — the Jellyfin run's own `/config` dir (not `CONFIG_DIR`). Opts in.
+- `KOMETA_TIMES_JF` — scheduled run times, default `08:00` (host `TZ`).
+- `JF_ENV_FILE` — secrets file, default `.env.jf` next to `deploy.sh`.
+
+`.env.jf` must be mode 0600 and define `KOMETA_JELLYFIN_URL`, `KOMETA_JELLYFIN_TOKEN`,
+`KOMETA_TMDB_APIKEY` and `KOMETA_MDBLIST_APIKEY`, all non-empty. `deploy.sh` checks each
+with grep (the file is never sourced) and, if any is missing, fails naming the keys, never
+the values. Write `KEY=value` without quotes: `docker --env-file` keeps quotes literally, so
+a quoted value is refused. `CONFIG_DIR_JF` must not be `CONFIG_DIR` or inside it (or contain
+it). Both scripts share these checks in `jf-preflight.sh`.
+
+What a deploy does for it: syncs `collections/{movies,tv}` into `CONFIG_DIR_JF` with the
+same rsync filters and the same drift guard as the Plex sync (own manifest in
+`CONFIG_DIR_JF`), installs `jellyfin/config.yml` as `CONFIG_DIR_JF/config.yml` (so edit
+it in git, not live), and recreates the container with `CONFIG_DIR_JF` at `/config:rw`,
+`CONFIG_DIR/members` at `/config/members:ro` (it must hold at least one `*.yml`) and
+`CONFIG_DIR/movies/assets` at `/config/movies/assets:ro`. It has no bridge env.
+
+**Locks.** `kometa-jf` has its own run lock, `CONFIG_DIR_JF/.kometa.run.lock`. `deploy.sh`
+checks both locks before the build and again before recreating either container, so a
+mid-run on either side refuses the deploy (`FORCE=1` overrides).
+
+**One-shot runs.** `jf-once.sh` runs a throwaway `kometa-jf-once` container with the same
+mounts, env file and network and passes its arguments to Kometa:
+
+```
+./jf-once.sh --run --run-libraries Movies --no-countdown
+```
+
+It refuses to run while either lock is held or while a `kometa-jf-once` container exists,
+and with no arguments (plain Kometa would start a second scheduler). If a scheduled run
+starts in the moment between that check and `docker run`, Kometa's own run lock still keeps
+them apart: the one-shot run fails instead of running alongside it.
+
 ## Rolling back
 
 Commit the previous SHA to `KOMETA_REF` and redeploy. Every build is also

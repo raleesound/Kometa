@@ -51,17 +51,33 @@ fi
 # again right before the recreate, since a scheduled run can start in between.
 RUN_LOCK="${CONFIG_DIR}/.kometa.run.lock"
 require_idle() {
-  if [[ -e "$RUN_LOCK" ]] && ! flock -n -s "$RUN_LOCK" true; then
+  local lock="$1"
+  if [[ -e "$lock" ]] && ! flock -n -s "$lock" true; then
     if [[ "${FORCE:-0}" == "1" ]]; then
       echo "    FORCE=1 -- Kometa is mid-run; recreating anyway"
     else
-      echo "FATAL: Kometa is mid-run (${RUN_LOCK} is locked). Recreating now would kill it." >&2
+      echo "FATAL: Kometa is mid-run (${lock} is locked). Recreating now would kill it." >&2
       echo "       Wait for the run to finish, or re-run with FORCE=1." >&2
       exit 1
     fi
   fi
 }
-require_idle
+
+# kometa-jf (the Jellyfin run) is opt-in: it exists only when CONFIG_DIR_JF is set
+# in .env. Unset or empty, nothing below changes what this script does for Plex.
+CONFIG_DIR_JF="${CONFIG_DIR_JF:-}"
+KOMETA_TIMES_JF="${KOMETA_TIMES_JF:-08:00}"
+JF_ENABLED=0
+RUN_LOCK_JF=""
+if [[ -n "$CONFIG_DIR_JF" ]]; then
+  JF_ENABLED=1
+  RUN_LOCK_JF="${CONFIG_DIR_JF}/.kometa.run.lock"
+fi
+
+require_idle "$RUN_LOCK"
+if [[ "$JF_ENABLED" == "1" ]]; then
+  require_idle "$RUN_LOCK_JF"
+fi
 
 # The import trigger publishes kometa.item.arrived to NATS as the nkey user
 # kometa-trigger. Its seed lives in an env file on this host (NATS_NKEY_SEED=...),
@@ -97,6 +113,18 @@ fi
 if ! grep -q '^LB_BRIDGE_TOKEN=.' "$BRIDGE_ENV_FILE"; then
   echo "FATAL: ${BRIDGE_ENV_FILE} has no LB_BRIDGE_TOKEN" >&2
   exit 1
+fi
+
+# kometa-jf preflight, before the slow build. Secrets come from their own env file
+# (mode 0600), passed to the container with --env-file. Only key NAMES are ever
+# printed, and the file is checked with grep, never sourced.
+if [[ "$JF_ENABLED" == "1" ]]; then
+  JF_ENV_FILE="${JF_ENV_FILE:-$(pwd)/.env.jf}"
+  # shellcheck source-path=SCRIPTDIR source=jf-preflight.sh
+  source ./jf-preflight.sh
+  jf_preflight
+else
+  echo "kometa-jf: CONFIG_DIR_JF unset, skipping"
 fi
 
 echo "==> Fetching fork at ${REF}"
@@ -172,53 +200,79 @@ fi
 # edited live, behind this script's back -- refuse rather than clobber it.
 # Reconcile by copying the change into collections/ (and commit it), or set
 # ALLOW_CONFIG_CLOBBER=1 to deliberately discard the live edits.
-MANIFEST="${CONFIG_DIR}/.kometa-deploy-manifest.sha256"
-if [[ -f "$MANIFEST" ]]; then
+#
+# check_drift and sync_collections are shared by the Plex config dir and (when
+# enabled) the Jellyfin one; each destination keeps its own manifest.
+check_drift() {
+  local manifest="$1/.kometa-deploy-manifest.sha256" drift="" sum file
+  [[ -f "$manifest" ]] || return 0
   echo "==> Checking live config for edits made outside collections/"
-  DRIFT=""
   while read -r sum file; do
     [[ -n "$sum" ]] || continue
     if [[ ! -f "$file" ]]; then
-      DRIFT+="  DELETED LIVE: $file"$'\n'
+      drift+="  DELETED LIVE: $file"$'\n'
     elif [[ "$(sha256sum "$file" | awk '{print $1}')" != "$sum" ]]; then
-      DRIFT+="  EDITED LIVE:  $file"$'\n'
+      drift+="  EDITED LIVE:  $file"$'\n'
     fi
-  done < "$MANIFEST"
-  if [[ -n "$DRIFT" ]] && [[ "${ALLOW_CONFIG_CLOBBER:-0}" != "1" ]]; then
+  done < "$manifest"
+  if [[ -n "$drift" ]] && [[ "${ALLOW_CONFIG_CLOBBER:-0}" != "1" ]]; then
     echo "FATAL: live Kometa config has edits that are NOT in collections/." >&2
     echo "       Syncing now would silently revert them:" >&2
-    printf '%s' "$DRIFT" >&2
+    printf '%s' "$drift" >&2
     echo "       Copy them into collections/ first, or re-run with" >&2
     echo "       ALLOW_CONFIG_CLOBBER=1 to discard them on purpose." >&2
     exit 1
   fi
-  [[ -n "$DRIFT" ]] && echo "    ALLOW_CONFIG_CLOBBER=1 -- discarding the live edits above"
+  if [[ -n "$drift" ]]; then
+    echo "    ALLOW_CONFIG_CLOBBER=1 -- discarding the live edits above"
+  fi
+}
+
+# sync_collections DEST DIR...: rsync collections/<DIR> into DEST, then record
+# what was written so check_drift can spot a live edit on the next run.
+sync_collections() {
+  local dest="$1" manifest="$1/.kometa-deploy-manifest.sha256" d
+  shift
+  echo "==> Syncing curated collection YAML -> ${dest}"
+  # --delete so a collection file removed from git is removed here too. Scoped to
+  # the curated dirs ONLY. Backups predating git are preserved until the import is
+  # proven; drop --exclude once you trust the history. <dir>/assets is never in
+  # git: on Plex it holds the posters, and in the Jellyfin config dir it is the
+  # (empty, host-side) mountpoint for them, which --delete would otherwise remove.
+  for d in "$@"; do
+    [[ -d "collections/$d" ]] || continue
+    mkdir -p "${dest}/${d}"
+    rsync -a --delete --filter='protect /assets/' \
+      --include='*/' --include='*.yml' --include='*.yaml' --include='*.txt' --exclude='*' \
+      --filter='protect *.bak*' \
+      "collections/${d}/" "${dest}/${d}/"
+  done
+
+  # Same filter as the rsync, so the two can never disagree.
+  : > "$manifest"
+  for d in "$@"; do
+    [[ -d "${dest}/${d}" ]] || continue
+    find "${dest}/${d}" -type f \( -name '*.yml' -o -name '*.yaml' -o -name '*.txt' \) \
+      ! -name '*.bak*' -print0 | sort -z | xargs -0 -r sha256sum >> "$manifest"
+  done
+  echo "    recorded $(wc -l < "$manifest") files in $manifest"
+}
+
+check_drift "$CONFIG_DIR"
+if [[ "$JF_ENABLED" == "1" ]]; then
+  check_drift "$CONFIG_DIR_JF"
 fi
 
-echo "==> Syncing curated collection YAML -> ${CONFIG_DIR}"
-# --delete so a collection file removed from git is removed here too. Scoped to
-# the curated dirs ONLY. Backups predating git are preserved until the import is
-# proven; drop --exclude once you trust the history.
-for d in movies tv playlists overlays; do
-  [[ -d "collections/$d" ]] || continue
-  mkdir -p "${CONFIG_DIR}/${d}"
-  rsync -a --delete \
-    --include='*/' --include='*.yml' --include='*.yaml' --include='*.txt' --exclude='*' \
-    --filter='protect *.bak*' \
-    "collections/${d}/" "${CONFIG_DIR}/${d}/"
-done
+sync_collections "$CONFIG_DIR" movies tv playlists overlays
+if [[ "$JF_ENABLED" == "1" ]]; then
+  sync_collections "$CONFIG_DIR_JF" movies tv
+  install -m 0644 jellyfin/config.yml "${CONFIG_DIR_JF}/config.yml"
+fi
 
-# Record what we just wrote, so the drift guard above can spot a live edit on
-# the next run. Same filter as the rsync, so the two can never disagree.
-: > "$MANIFEST"
-for d in movies tv playlists overlays; do
-  [[ -d "${CONFIG_DIR}/${d}" ]] || continue
-  find "${CONFIG_DIR}/${d}" -type f \( -name '*.yml' -o -name '*.yaml' -o -name '*.txt' \) \
-    ! -name '*.bak*' -print0 | sort -z | xargs -0 -r sha256sum >> "$MANIFEST"
-done
-echo "    recorded $(wc -l < "$MANIFEST") files in $MANIFEST"
-
-require_idle
+require_idle "$RUN_LOCK"
+if [[ "$JF_ENABLED" == "1" ]]; then
+  require_idle "$RUN_LOCK_JF"
+fi
 echo "==> Recreating container"
 docker rm -f kometa >/dev/null 2>&1 || true
 docker run -d \
@@ -256,6 +310,25 @@ docker run -d \
   --env-file "${BRIDGE_ENV_FILE}" \
   --entrypoint python3 \
   "${IMAGE}:local" /trigger/import_trigger.py
+
+if [[ "$JF_ENABLED" == "1" ]]; then
+  echo "==> Recreating kometa-jf"
+  # Same image as the scheduler, pointed at the Jellyfin config. Members and the
+  # poster assets are the Plex config dir's, mounted read-only; the rest of /config
+  # (cache, logs, run lock) is its own. No bridge env: live_watch stays on Plex.
+  docker rm -f kometa-jf >/dev/null 2>&1 || true
+  docker run -d \
+    --name kometa-jf \
+    --restart unless-stopped \
+    --network "${NETWORK}" \
+    -v "${CONFIG_DIR_JF}:/config:rw" \
+    -v "${CONFIG_DIR}/members:/config/members:ro" \
+    -v "${CONFIG_DIR}/movies/assets:/config/movies/assets:ro" \
+    -e KOMETA_TIMES="${KOMETA_TIMES_JF}" \
+    -e TZ="${TZ}" \
+    --env-file "${JF_ENV_FILE}" \
+    "${IMAGE}:local"
+fi
 
 echo "==> Deployed ${BUILT_SHA}"
 docker ps --filter name=kometa --format '{{.Names}}\t{{.Image}}\t{{.Status}}'
