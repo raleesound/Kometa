@@ -2927,7 +2927,8 @@ def test_jellyfin_custom_order_sets_default_display_order_and_moves_only_the_tai
     wanted = [MediaBrowserItem(row, library) for row in FILMS]
     assert library.sort_collection_items(library.get_collection("Ranked"), wanted, "custom") is None
     assert state.boxsets["box"]["DisplayOrder"] == "Default"
-    assert state.removed == [("box", ["f4", "f3", "f5"])]
+    # f1, f2, f3 already appear in order, so only f4 and f5 move; the old common-prefix rule moved f3, f4 and f5.
+    assert state.removed == [("box", ["f4", "f5"])]
     assert _member_ids(state) == ["f1", "f2", "f3", "f4", "f5"]
 
 
@@ -2947,10 +2948,57 @@ def test_jellyfin_custom_desc_reverses_the_builder_order():
     assert _member_ids(state) == ["f5", "f4", "f3", "f2", "f1"]
 
 
-def test_jellyfin_custom_order_keeps_unreturned_members_after_the_ordered_ones():
-    state, library = _ordered_library([FILMS[4], FILMS[0], FILMS[1]])
+def test_jellyfin_custom_order_never_removes_unreturned_members():
+    state, library = _ordered_library([FILMS[4], FILMS[0], FILMS[3], FILMS[1]])
     library.sort_collection_items(library.get_collection("Ranked"), [MediaBrowserItem(row, library) for row in (FILMS[1], FILMS[0])], "custom")
-    assert _member_ids(state) == ["f2", "f1", "f5"]
+    assert state.removed == [("box", ["f1"])]
+    assert _member_ids(state) == ["f5", "f4", "f2", "f1"]
+
+
+def test_jellyfin_custom_order_keeps_the_longest_prefix_already_in_order():
+    state, library = _ordered_library([FILMS[4], FILMS[0], FILMS[1], FILMS[2], FILMS[3]])
+    library.sort_collection_items(library.get_collection("Ranked"), [MediaBrowserItem(row, library) for row in FILMS], "custom")
+    # The first member is out of place, so the old common-prefix rule removed and re-added all five.
+    assert state.removed == [("box", ["f5"])]
+    assert _member_ids(state) == ["f1", "f2", "f3", "f4", "f5"]
+
+
+def _failing_adds(state, stale=()):
+    """Makes a multi-member add fail, as Jellyfin rejects a batch holding an ID that no longer exists, and a single add of a stale ID fail."""
+    real_add = state.add_collection_items
+    calls = []
+
+    def add(collection_id, item_ids):
+        calls.append(list(item_ids))
+        if len(item_ids) > 1 or any(item_id in stale for item_id in item_ids):
+            raise Failed(f"Jellyfin Error: POST /Collections/{collection_id}/Items returned 400")
+        real_add(collection_id, item_ids)
+
+    state.add_collection_items = add
+    return calls
+
+
+def test_jellyfin_custom_order_re_adds_members_one_at_a_time_when_the_batch_add_fails(monkeypatch):
+    log = FakeLogger()
+    monkeypatch.setattr(browser_module, "logger", log)
+    state, library = _ordered_library([FILMS[2], FILMS[1], FILMS[0]], own_rows=FILMS[:3])
+    calls = _failing_adds(state)
+    assert library._custom_order_collection(library.get_collection("Ranked"), [MediaBrowserItem(row, library) for row in FILMS[:3]]) is True
+    assert calls == [["f2", "f3"], ["f2"], ["f3"]]
+    assert _member_ids(state) == ["f1", "f2", "f3"]
+    assert any("f2, f3" in message for message in log.warning_messages)
+    assert log.error_messages == []
+
+
+def test_jellyfin_custom_order_skips_a_stale_member_and_logs_its_id(monkeypatch):
+    log = FakeLogger()
+    monkeypatch.setattr(browser_module, "logger", log)
+    state, library = _ordered_library([FILMS[3], FILMS[2], FILMS[1], FILMS[0]], own_rows=FILMS[:4])
+    calls = _failing_adds(state, stale={"f3"})
+    library._custom_order_collection(library.get_collection("Ranked"), [MediaBrowserItem(row, library) for row in FILMS[:4]])
+    assert calls == [["f2", "f3", "f4"], ["f2"], ["f3"], ["f4"]]
+    assert _member_ids(state) == ["f1", "f2", "f4"]
+    assert any("f3" in message and "could not be added back" in message for message in log.error_messages)
 
 
 def test_jellyfin_custom_order_in_shared_collection_moves_only_this_librarys_members_and_settles():
@@ -2960,7 +3008,7 @@ def test_jellyfin_custom_order_in_shared_collection_moves_only_this_librarys_mem
     assert _member_ids(state) == ["s1", "f1", "f2"]
     shows.sort_collection_items(shows.get_collection("Ranked"), [MediaBrowserItem(SHOWS[0], shows)], "custom")
     movies.sort_collection_items(movies.get_collection("Ranked"), [MediaBrowserItem(row, movies) for row in FILMS[:2]], "custom")
-    assert state.removed == [("box", ["f2", "f1"])]
+    assert state.removed == [("box", ["f2"])]
     assert _member_ids(state) == ["s1", "f1", "f2"]
 
 
@@ -2975,6 +3023,28 @@ def test_jellyfin_custom_order_runs_through_builder(monkeypatch):
     make_builder(library=library, obj=library.get_collection("Ranked"), custom_sort="custom", found_items=found).sort_collection()
     assert state.boxsets["box"]["DisplayOrder"] == "Default"
     assert _member_ids(state) == ["f1", "f2", "f3"]
+
+
+@pytest.mark.parametrize("collection_order", ["custom", "custom.desc"])
+def test_jellyfin_chart_collection_is_stored_in_chart_order(monkeypatch, collection_order):
+    from modules import builder as builder_module
+    from tests.factories import make_builder
+
+    monkeypatch.setattr(builder_module, "logger", FakeLogger())
+    monkeypatch.setattr(browser_module, "logger", FakeLogger())
+    state, library = _ordered_library([FILMS[0], FILMS[1], FILMS[2]], own_rows=FILMS[:3])
+    found = [MediaBrowserItem(row, library) for row in FILMS[:3]]
+    make_builder(
+        library=library,
+        obj=library.get_collection("Ranked"),
+        builders=[("spotify_chart", "top")],
+        details={"collection_order": collection_order},
+        custom_sort=collection_order,
+        spotify_chart_order={"f3": 1, "f1": 2, "f2": 3},
+        found_items=found,
+    ).sort_collection()
+    # Chart rank wins over custom.desc, as on Plex.
+    assert _member_ids(state) == ["f3", "f1", "f2"]
 
 
 def test_emby_keeps_server_order_for_custom_collections():

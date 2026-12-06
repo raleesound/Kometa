@@ -6947,14 +6947,19 @@ class CollectionBuilder:
         if self.music_playlist_smart:
             logger.info("Plex manages the order of smart playlist results")
             return
+        chart_ordered = not isinstance(self.custom_sort, list) and any(method in (*spotify_chart.builders, *apple_chart.builders) for method, _ in self.builders) and self.details.get("collection_order") in ("custom", "custom.desc")
         native_sort = getattr(self.library, "sort_collection_items", None)
         if not self.playlist and callable(native_sort):
-            native_sort(self.obj, self.found_items, self.custom_sort)
+            if chart_ordered:
+                # Chart order wins over custom.desc, as on Plex below.
+                native_sort(self.obj, self._chart_ordered(self.found_items), "custom")
+            else:
+                native_sort(self.obj, self.found_items, self.custom_sort)
             return
         if not isinstance(self.custom_sort, list):
             items = self.found_items
-            if any(method in (*spotify_chart.builders, *apple_chart.builders) for method, _ in self.builders) and self.details.get("collection_order") in ("custom", "custom.desc"):
-                items = sorted(items, key=lambda item: self.spotify_chart_order.get(item.ratingKey, float("inf")))
+            if chart_ordered:
+                items = self._chart_ordered(items)
             elif self.custom_sort == "custom.desc":
                 items = items[::-1]
         else:
@@ -7004,6 +7009,9 @@ class CollectionBuilder:
             self.library.query(self.obj.reload)
         if not sort_edit:
             logger.info("No Sorting Required")
+
+    def _chart_ordered(self, items):
+        return sorted(items, key=lambda item: self.spotify_chart_order.get(item.ratingKey, float("inf")))
 
     def _tracker_sync_ids(self, service, include_missing, items=None):
         """Provider-agnostic walk of items into (ids_block, media_type) pairs for a tracker list sync - movies/shows only.
