@@ -311,7 +311,7 @@ logger = MyLogger("Kometa", default_dir, run_args["width"], run_args["divider"][
 from modules import util  # noqa: E402
 
 util.logger = logger
-from modules import arrivals, exhaustive_reconcile, live_record, live_watch, timings  # noqa: E402
+from modules import arrivals, exhaustive_reconcile, live_record, live_watch, plex_pacer, timings  # noqa: E402
 
 # Must be set before modules.cache/modules.request are imported below - both read this at import/decoration time, not per-call.
 timings.ENABLED = run_args["timings"]
@@ -1096,6 +1096,7 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
             logger.separator(f"Skipping {library.original_mapping_name} Library")
             continue
         library_status[library.original_mapping_name] = {}
+        pacing_start = plex_pacer.library_start(library)
         try:
             # logger.add_library_handler(library.mapping_name)
             plexapi.server.TIMEOUT = library.timeout  # pyright: ignore[reportPrivateImportUsage,reportAttributeAccessIssue]
@@ -1344,6 +1345,7 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
             log_critical_exception(e)
             if config.run_items:
                 item_run_failed = True
+        plex_pacer.log_library(library, pacing_start, logger.info)
     if collections_ran and not partial_run:
         expire_live_record(config)
     if collections_ran:

@@ -4,7 +4,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-from modules import lidarr, operations, people_posters, radarr, sonarr, util
+from modules import lidarr, operations, people_posters, plex_pacer, radarr, sonarr, util
 from modules.anidb import AniDB
 from modules.anilist import AniList
 from modules.apprise_notify import AppriseNotify
@@ -640,6 +640,11 @@ class ConfigFile:
                     return final_value
                 else:
                     message = f"{text} must an integer greater than or equal to {int_min}{f' and less than or equal to {int_max}'}"
+            elif var_type == "float":
+                if isinstance(final_value, (int, float)) and not isinstance(final_value, bool) and final_value >= int_min:
+                    return float(final_value)
+                else:
+                    message = f"{text} must be a number greater than or equal to {int_min}"
             elif var_type == "path":
                 if os.path.exists(os.path.abspath(final_value)):
                     return final_value
@@ -1518,6 +1523,9 @@ class ConfigFile:
                 "verify_ssl": check_for_attribute(self.data, "verify_ssl", parent="plex", var_type="bool", default_is_none=True),
                 "db_cache": check_for_attribute(self.data, "db_cache", parent="plex", var_type="int", default_is_none=True),
             }
+            # Write pacing protects one Plex database, so it is read from the global plex block only and applies to every Plex library.
+            for attr, default in plex_pacer.CONFIG_DEFAULTS.items():
+                self.general["plex"][attr] = check_for_attribute(self.data, attr, parent="plex", var_type="float", default=default, save=False)
             for attr in ["clean_bundles", "empty_trash", "optimize"]:
                 if not isinstance(self.data.get("plex"), dict):
                     # No global plex block, as in a config whose libraries all use media_servers: nothing to check or warn about (#3936).
@@ -2464,6 +2472,7 @@ class ConfigFile:
                                 default_is_none=True,
                                 save=False,
                             ),
+                            **{attr: plex_defaults.get(attr, default) for attr, default in plex_pacer.CONFIG_DEFAULTS.items()},
                         }
                         for attr in ["clean_bundles", "empty_trash", "optimize"]:
                             try:

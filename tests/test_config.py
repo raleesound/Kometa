@@ -1523,3 +1523,25 @@ def test_plex_block_without_maintenance_settings_still_warns(tmp_path):
     warnings = config_module.logger.warning_messages
     for attr in ("clean_bundles", "empty_trash", "optimize"):
         assert any(message.startswith(f"Config Warning: plex sub-attribute {attr} not found using False as default") for message in warnings)
+
+
+@pytest.mark.parametrize(
+    "plex_extra, expected",
+    [
+        ("", {"write_delay": 1.0, "write_slow_threshold": 1.0, "write_backoff_factor": 2.0}),
+        ("  write_delay: 2.5\n  write_slow_threshold: 0\n  write_backoff_factor: 3\n", {"write_delay": 2.5, "write_slow_threshold": 0.0, "write_backoff_factor": 3.0}),
+        ("  write_delay: -1\n  write_backoff_factor: fast\n", {"write_delay": 1.0, "write_slow_threshold": 1.0, "write_backoff_factor": 2.0}),
+    ],
+)
+def test_plex_write_pacing_settings_reach_every_plex_library(tmp_path, monkeypatch, plex_extra, expected):
+    seen = []
+    original = config_module.Plex
+
+    def capture(*args, **kwargs):
+        seen.append(args[1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(config_module, "Plex", capture)
+    config = make_config(tmp_path, config_yaml=BASE_CONFIG + plex_extra)
+    assert {attr: seen[0]["plex"][attr] for attr in expected} == expected
+    assert {attr: config.general["plex"][attr] for attr in expected} == expected

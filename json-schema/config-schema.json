@@ -378,6 +378,21 @@
             }
           ]
         },
+        "write_delay": {
+          "description": "Seconds Kometa waits after each write to Plex (PUT, POST or DELETE) before sending the next one, so other Plex clients can write to its database. Reads are not delayed. 0 turns the base delay off.",
+          "type": "number",
+          "minimum": 0
+        },
+        "write_slow_threshold": {
+          "description": "A write to Plex that takes at least this many seconds counts as slow, and the next write waits write_backoff_factor times its duration. 0 turns slow-write detection off.",
+          "type": "number",
+          "minimum": 0
+        },
+        "write_backoff_factor": {
+          "description": "After a slow or failed write to Plex, the next write waits this multiple of the slow write's duration. Each failed write (5xx or timeout) also doubles the wait until healthy writes bring it back down.",
+          "type": "number",
+          "minimum": 0
+        },
         "clean_bundles": {
           "description": "true/false - If 'true', cleans metadata bundles on this Plex server",
           "type": "boolean"
