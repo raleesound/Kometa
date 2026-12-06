@@ -105,3 +105,14 @@ def test_every_kometa_container_can_tell_the_bridge():
     for block in blocks:
         assert '-e LB_BRIDGE_URL="${LB_BRIDGE_URL}"' in block, block
         assert '--env-file "${BRIDGE_ENV_FILE}"' in block, block
+
+
+def test_deploy_builds_from_files_that_exist():
+    """deploy.sh builds from the fork's own tree. When upstream moved Dockerfile.base under
+    docker/ (2026-11), the first prod roll after the sync died at `docker build` because the
+    script still pointed at the old path. Every file deploy.sh reads out of $SRC_DIR must exist."""
+    text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    referenced = set(re.findall(r'"\$SRC_DIR/([A-Za-z0-9_./-]+)"', text))
+    assert {"docker/Dockerfile.base", "Dockerfile", "VERSION", ".dockerignore"} <= referenced, referenced
+    missing = sorted(path for path in referenced if not (REPO_ROOT / path).exists())
+    assert not missing, f"deploy.sh reads files the source tree does not have: {missing}"
