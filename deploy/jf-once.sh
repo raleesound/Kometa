@@ -25,16 +25,13 @@ fi
 
 IMAGE="${IMAGE:-kometa-fork}"
 JF_ENV_FILE="${JF_ENV_FILE:-$(pwd)/.env.jf}"
-if [[ ! -f "$JF_ENV_FILE" ]]; then
-  echo "FATAL: ${JF_ENV_FILE} is missing" >&2
-  exit 1
-fi
-if [[ "$(stat -c %a "$JF_ENV_FILE")" != "600" ]]; then
-  echo "FATAL: ${JF_ENV_FILE} must be mode 0600" >&2
-  exit 1
-fi
-if ! compgen -G "${CONFIG_DIR}/members/*.yml" >/dev/null; then
-  echo "FATAL: ${CONFIG_DIR}/members has no *.yml" >&2
+# shellcheck source-path=SCRIPTDIR source=jf-preflight.sh
+source ./jf-preflight.sh
+jf_preflight
+
+# With no arguments Kometa starts its scheduler: a second, unnamed kometa-jf.
+if [[ $# -eq 0 ]]; then
+  echo "FATAL: pass Kometa arguments, e.g. ./jf-once.sh --run --run-libraries Movies --no-countdown" >&2
   exit 1
 fi
 

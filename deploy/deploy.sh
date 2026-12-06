@@ -120,26 +120,9 @@ fi
 # printed, and the file is checked with grep, never sourced.
 if [[ "$JF_ENABLED" == "1" ]]; then
   JF_ENV_FILE="${JF_ENV_FILE:-$(pwd)/.env.jf}"
-  if [[ ! -f "$JF_ENV_FILE" ]]; then
-    echo "FATAL: ${JF_ENV_FILE} is missing (Jellyfin and API secrets for kometa-jf)" >&2
-    exit 1
-  fi
-  if [[ "$(stat -c %a "$JF_ENV_FILE")" != "600" ]]; then
-    echo "FATAL: ${JF_ENV_FILE} must be mode 0600 (it holds a Jellyfin token and API keys)" >&2
-    exit 1
-  fi
-  JF_MISSING=""
-  for key in KOMETA_JELLYFIN_URL KOMETA_JELLYFIN_TOKEN KOMETA_TMDB_APIKEY KOMETA_MDBLIST_APIKEY; do
-    grep -q "^${key}=." "$JF_ENV_FILE" || JF_MISSING+=" ${key}"
-  done
-  if [[ -n "$JF_MISSING" ]]; then
-    echo "FATAL: ${JF_ENV_FILE} is missing or has empty:${JF_MISSING}" >&2
-    exit 1
-  fi
-  if ! compgen -G "${CONFIG_DIR}/members/*.yml" >/dev/null; then
-    echo "FATAL: ${CONFIG_DIR}/members has no *.yml (kometa-jf mounts it read-only)" >&2
-    exit 1
-  fi
+  # shellcheck source-path=SCRIPTDIR source=jf-preflight.sh
+  source ./jf-preflight.sh
+  jf_preflight
 else
   echo "kometa-jf: CONFIG_DIR_JF unset, skipping"
 fi

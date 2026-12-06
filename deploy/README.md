@@ -139,7 +139,9 @@ exactly what it did before.
 `.env.jf` must be mode 0600 and define `KOMETA_JELLYFIN_URL`, `KOMETA_JELLYFIN_TOKEN`,
 `KOMETA_TMDB_APIKEY` and `KOMETA_MDBLIST_APIKEY`, all non-empty. `deploy.sh` checks each
 with grep (the file is never sourced) and, if any is missing, fails naming the keys, never
-the values.
+the values. Write `KEY=value` without quotes: `docker --env-file` keeps quotes literally, so
+a quoted value is refused. `CONFIG_DIR_JF` must not be `CONFIG_DIR` or inside it (or contain
+it). Both scripts share these checks in `jf-preflight.sh`.
 
 What a deploy does for it: syncs `collections/{movies,tv}` into `CONFIG_DIR_JF` with the
 same rsync filters and the same drift guard as the Plex sync (own manifest in
@@ -159,7 +161,10 @@ mounts, env file and network and passes its arguments to Kometa:
 ./jf-once.sh --run --run-libraries Movies --no-countdown
 ```
 
-It refuses to run while either lock is held or while a `kometa-jf-once` container exists.
+It refuses to run while either lock is held or while a `kometa-jf-once` container exists,
+and with no arguments (plain Kometa would start a second scheduler). If a scheduled run
+starts in the moment between that check and `docker run`, Kometa's own run lock still keeps
+them apart: the one-shot run fails instead of running alongside it.
 
 ## Rolling back
 
