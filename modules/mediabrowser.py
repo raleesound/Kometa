@@ -593,7 +593,7 @@ class MediaBrowserItem(NativeItemMetadata):
         self.childCount = self.data.get("ChildCount") or self.data.get("RecursiveItemCount") or 0
         self.smart = False
         self.collectionMode = -1
-        self.collectionSort = {"PremiereDate": 0, "SortName": 1}.get(self.data.get("DisplayOrder") or "", -1)
+        self.collectionSort = {"PremiereDate": 0, "SortName": 1, "Default": 2}.get(self.data.get("DisplayOrder") or "", -1)
         self.locations = [source["Path"] for source in self.data.get("MediaSources") or [] if source.get("Path")] or ([self.data["Path"]] if self.data.get("Path") else [])
         self.posterUrl = self.library.find_poster_url(self)
         self.thumb = self.posterUrl
@@ -1743,10 +1743,18 @@ class MediaBrowser(Library):
             fields.update({"added.asc": "DateCreated", "year.asc": "ProductionYear", "duration.asc": "Runtime", "content_rating.asc": "OfficialRating"})
         return fields
 
+    @property
+    def supports_custom_item_order(self):
+        # Jellyfin keeps a boxset's members in stored order when its DisplayOrder is "Default" (BoxSet.Sort).
+        return self.server.type_name == "jellyfin"
+
     def collection_order_query(self, collection, data):
         if data in ("custom", "custom.asc", "custom.desc"):
-            return False
-        display_order = self.collection_order_options.get(data)
+            if not self.supports_custom_item_order:
+                return False
+            display_order = "Default"
+        else:
+            display_order = self.collection_order_options.get(data)
         if display_order is None:
             logger.warning(f"{self._server().type_label} Warning: Collection order {data} is not supported; keeping the server's display order")
             return False
@@ -1761,7 +1769,83 @@ class MediaBrowser(Library):
             if self.collection_order_query(collection, order[0]):
                 logger.info(f"Collection display order updated: {order[0]}")
             return
+        if order in ("custom", "custom.asc", "custom.desc") and self.supports_custom_item_order:
+            self._custom_order_collection(collection, items, descending=order == "custom.desc")
+            return
         logger.warning(f"Collection Warning: Custom item ordering is not supported by {self.server.display_name}; keeping the server's display order")
+
+    def _custom_order_collection(self, collection, items, descending=False):
+        """Stores the collection's members in the builder's order.
+
+        Jellyfin has no call that moves a collection member: a removed member can only be added back at the end. So the members the builder returned
+        that already sit in order at the front are kept, and the rest are removed and re-added in order. Only this library's members that the builder
+        returned are moved. Another library's members in a shared collection, and members the builder did not return (``sync_mode: append``), are never
+        removed and keep their places, so the next run of either library finds its own members already in order and changes nothing.
+        """
+        collection = self._collection(collection)
+        if self.collection_order_query(collection, "custom"):
+            logger.info("Collection display order updated: custom")
+        rows = self._collection_member_rows(collection)
+        own = self._library_member_ids(rows) if self.collection_scope == "shared" else {str(row.get("Id")) for row in rows if row.get("Id")}
+        current = [str(row["Id"]) for row in rows if str(row.get("Id")) in own]
+        member_ids = set(current)
+        target = list(dict.fromkeys(str(_item_id(item)) for item in items))
+        if descending:
+            target.reverse()
+        target = [item_id for item_id in target if item_id in member_ids]
+        # Adding appends at the end, so after the moves the kept members come first, in their current relative order, and the re-added ones follow
+        # in the order they were added. The kept members must therefore be a prefix of the target that already appears in that order in the
+        # collection. The longest such prefix is found greedily: each next target member is searched for after the previous one's position.
+        kept = 0
+        position = 0
+        for item_id in target:
+            try:
+                position = current.index(item_id, position) + 1
+            except ValueError:
+                break
+            kept += 1
+        moving = target[kept:]
+        if not moving:
+            logger.info("No Sorting Required")
+            return False
+        logger.info(f"Reordering {len(moving)} of {len(target)} members of {collection.title}")
+        # Logged before the removal so that a run killed between the removal and the re-add leaves the IDs to add back by hand.
+        logger.warning(f"Collection Warning: Removing and re-adding members of {collection.title} to reorder them: {', '.join(moving)}")
+        vars(self).pop("_collection_search_memberships", None)
+        try:
+            self.client.remove_collection_items(collection.ratingKey, moving)
+        except Failed as error:
+            logger.error(f"Collection Error: Removing members of {collection.title} to reorder them failed: {error}")
+        lost = self._restore_collection_members(collection, moving)
+        if lost:
+            logger.error(f"Collection Error: {len(lost)} members of {collection.title} were removed to reorder them and could not be added back: {', '.join(lost)}")
+        return True
+
+    def _restore_collection_members(self, collection, item_ids):
+        """Adds ``item_ids`` back to the collection in order and returns the IDs that could not be added.
+
+        Jellyfin rejects a whole batch when one of its IDs no longer exists, so after a failed batch each member still missing is added on its own.
+        """
+        try:
+            self.client.add_collection_items(collection.ratingKey, item_ids)
+            return []
+        except Failed as error:
+            logger.warning(f"Collection Warning: Adding {len(item_ids)} members back to {collection.title} failed ({error}); adding them one at a time")
+        try:
+            present = {str(row.get("Id")) for row in self._collection_member_rows(collection)}
+        except Failed as error:
+            logger.warning(f"Collection Warning: Reading the members of {collection.title} failed ({error}); adding every reordered member again")
+            present = set()
+        lost = []
+        for item_id in item_ids:
+            if item_id in present:
+                continue
+            try:
+                self.client.add_collection_items(collection.ratingKey, [item_id])
+            except Failed as error:
+                logger.error(f"Collection Error: Member {item_id} could not be added back to {collection.title}: {error}")
+                lost.append(item_id)
+        return lost
 
     def collection_visibility(self, collection):
         return {"library": True, "home": True, "shared": True}
