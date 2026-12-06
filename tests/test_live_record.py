@@ -639,7 +639,7 @@ class TestRunIntegration:
         log = StackLogger()
         recorder = live_record.RunRecorder(str(tmp_path), log, **recorder_kwargs)
         ns = _kometa_functions("record_live_collection", "record_live_deleted", "record_live_skipped", "record_live_failed", "expire_live_record", live_recorder=recorder, live_record=live_record)
-        config = SimpleNamespace(run_items=run_items, default_dir=str(tmp_path))
+        config = SimpleNamespace(stream_dry_run=False, run_items=run_items, default_dir=str(tmp_path))
         return ns, config, log, recorder
 
     def test_record_writes_through_kometa_wrapper(self, tmp_path):
@@ -958,7 +958,7 @@ class TestWiring:
         library = MagicMock(skip_library=False, collection_files=[metadata], run_order=["collections"], collection_names=[], hub_priorities={}, auto_sort_hubs=False, is_music=False, timeout=60)
         library.name = "Movies"
         library.cache_items.return_value = []
-        config = SimpleNamespace(run_items=False, default_dir="/nowhere", libraries=[library], Cache=None, requested_libraries=None, requested_collections=None, requested_files=None)
+        config = SimpleNamespace(stream_dry_run=False, run_items=False, default_dir="/nowhere", libraries=[library], Cache=None, requested_libraries=None, requested_collections=None, requested_files=None)
         for key, value in overrides.items():
             setattr(config, key, value)
         ns = _kometa_functions(
@@ -976,6 +976,7 @@ class TestWiring:
             plexapi=MagicMock(),
             timings=MagicMock(),
             plex_pacer=MagicMock(),
+            streams=MagicMock(),
             os=__import__("os"),
             datetime=datetime,
             Failed=Exception,
@@ -1045,7 +1046,7 @@ class TestWiring:
         library = MagicMock(skip_library=False, collection_files=[], run_order=["operations"], collection_names=[], hub_priorities={}, auto_sort_hubs=False, is_music=False, timeout=60)
         library.name = library.original_mapping_name = "Movies"
         library.cache_items.return_value = []
-        config = SimpleNamespace(run_items=["10"], default_dir="/nowhere", libraries=[library], Cache=None, requested_libraries=None, requested_collections=None, requested_files=None)
+        config = SimpleNamespace(stream_dry_run=False, run_items=["10"], default_dir="/nowhere", libraries=[library], Cache=None, requested_libraries=None, requested_collections=None, requested_files=None)
         arrivals_module = SimpleNamespace(run=lambda config, library: calls.append("arrivals") or arrived_ok)
         ns = _kometa_functions(
             "run_libraries",
@@ -1062,6 +1063,7 @@ class TestWiring:
             plexapi=MagicMock(),
             timings=MagicMock(),
             plex_pacer=MagicMock(),
+            streams=MagicMock(),
             os=__import__("os"),
             datetime=datetime,
             Failed=Exception,

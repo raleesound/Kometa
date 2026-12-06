@@ -848,6 +848,26 @@ Choose the variables you need from the reference below. Kometa loads the file at
             docker run -it -v "X:\Media\Kometa\config:/config:rw" kometateam/kometa --no-report
             ```
 
+??? info "Stream Dry Run &middot; `-sdr`/`--stream-dry-run` &middot; `KOMETA_STREAM_DRY_RUN`<a class='operation-admonition-link' data-copy-permalink='true' href='#stream-dry-run' title='Copy link'>¶</a>"
+
+    <div id="stream-dry-run" />Report what the [stream-only fill](../files/arr.md#stream-only-fill) would tag in Radarr, in order, without changing Radarr, the stream ledger or calling `stream_notify_url`. The ordered TMDb IDs and per-collection counts are logged and written to `stream_dry_run.json` next to the config file.
+
+    <hr style="margin: 0px;">
+
+    **Shell Flags:**  `-sdr` or `--stream-dry-run` (ex. `--stream-dry-run`)
+
+    **Environment Variable:** `KOMETA_STREAM_DRY_RUN` (ex. `KOMETA_STREAM_DRY_RUN=true`)
+
+    !!! example
+        === "Local Environment"
+            ```
+            uv run python kometa.py --stream-dry-run
+            ```
+        === "Docker Environment"
+            ```
+            docker run -it -v "X:\Media\Kometa\config:/config:rw" kometateam/kometa --stream-dry-run
+            ```
+
 ### Cleanup
 
 ??? info "Delete Collections &middot; `-dc`/`--delete-collections` &middot; `KOMETA_DELETE_COLLECTIONS`<a class='operation-admonition-link' data-copy-permalink='true' href='#delete-collections' title='Copy link'>¶</a>"
