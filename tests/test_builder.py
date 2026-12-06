@@ -3025,3 +3025,102 @@ class TestDeleteNotScheduled:
         assert builder._delete_not_scheduled() == " but could not be deleted"
         assert str(refusal) in builder_module.logger.error_messages
         assert builder.deleted is False
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# radarr_* / sonarr_* options with no service configured
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def _arr_library(radarr=None, sonarr=None):
+    def get_collection(name, force_search=False):
+        raise Failed("not found")
+
+    def split(text):
+        lowered = str(text).lower()
+        return lowered, "", lowered
+
+    return SimpleNamespace(
+        name="Movies",
+        collections=[],
+        is_show=False,
+        is_music=False,
+        is_movie=True,
+        type="Movie",
+        Plex=SimpleNamespace(language="en"),
+        Radarr=radarr,
+        Sonarr=sonarr,
+        Seerr=None,
+        Lidarr=None,
+        Tautulli=None,
+        show_filtered=False,
+        show_unfiltered=False,
+        show_options=False,
+        show_missing=False,
+        save_report=False,
+        missing_only_released=False,
+        only_filter_missing=False,
+        asset_folders=False,
+        create_asset_folders=False,
+        delete_below_minimum=False,
+        delete_not_scheduled=False,
+        changes_webhooks=None,
+        mass_collection_mode=None,
+        minimum_items=1,
+        ignore_ids=[],
+        ignore_imdb_ids=[],
+        sync_mode="append",
+        default_collection_order=None,
+        asset_directory=[],
+        collection_asset_directory=[],
+        get_collection=get_collection,
+        split=split,
+    )
+
+
+def _arr_builder(monkeypatch, library, data):
+    logger = FakeLogger()
+    monkeypatch.setattr(builder_module, "logger", logger)
+    metadata = SimpleNamespace(language="en", asset_directory=None, collection_asset_directory=None, asset_directory_is_mapping=False)
+    config = SimpleNamespace(Listrr=None, FlickList=None, WeTrakr=None, LastFM=None, YouTubeMusic=None, MyAnimeList=None, config_path="config.yml", no_report=True, no_missing=True)
+    return CollectionBuilder(config, metadata, "Arr Keys", {"plex_all": True, **data}, library=library), logger
+
+
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.parametrize("key,details", [("radarr_add_missing", "radarr_details"), ("sonarr_add_missing", "sonarr_details")])
+def test_arr_add_missing_is_ignored_when_the_service_is_not_configured(monkeypatch, key, details, value):
+    service = key.split("_")[0].capitalize()
+    builder, logger = _arr_builder(monkeypatch, _arr_library(), {key: value})
+
+    assert getattr(builder, details)["add_missing"] is False
+    assert [m for m in logger.info_messages if f"{key} ignored: {service} is not configured" in m]
+    assert not logger.error_messages
+
+
+def test_arr_options_that_would_switch_things_on_stay_off_without_the_service(monkeypatch):
+    data = {"radarr_add_existing": True, "radarr_upgrade_existing": True, "sonarr_monitor_existing": True, "item_radarr_tag": "x"}
+    builder, _ = _arr_builder(monkeypatch, _arr_library(), data)
+
+    assert not builder.radarr_details["add_existing"]
+    assert not builder.radarr_details["upgrade_existing"]
+    assert not builder.sonarr_details["monitor_existing"]
+    assert "add_existing" not in builder.item_details
+    assert "item_radarr_tag" not in builder.item_details
+
+
+def test_ignored_arr_option_still_type_checks_its_value(monkeypatch):
+    with pytest.raises(Failed):
+        _arr_builder(monkeypatch, _arr_library(), {"radarr_add_missing": "not a bool"})
+
+
+def test_arr_builders_still_require_the_service(monkeypatch):
+    with pytest.raises(ServiceError, match="requires Radarr to be configured"):
+        _arr_builder(monkeypatch, _arr_library(), {"radarr_all": True})
+
+
+def test_arr_add_missing_is_unchanged_when_the_service_is_configured(monkeypatch):
+    radarr = SimpleNamespace(add_missing=False, add_existing=False, upgrade_existing=False, monitor_existing=False)
+    builder, logger = _arr_builder(monkeypatch, _arr_library(radarr=radarr), {"radarr_add_missing": True})
+
+    assert builder.radarr_details["add_missing"] is True
+    assert not [m for m in logger.info_messages if "ignored" in m]
