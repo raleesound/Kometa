@@ -1,0 +1,215 @@
+## Kometa config for the Jellyfin run (the Plexyfin replacement).
+##
+## NOT WIRED IN. Nothing reads this file: deploy.sh does not sync it and no scheduler
+## runs it. The cutover wires it in (see the handover runbook), after Plexyfin's
+## EnableScheduledSync is off. Until then it is a reviewed, lint-checked FILE ONLY.
+##
+## Secrets: none in this file. `<<NAME>>` is filled from the KOMETA_<NAME> environment
+## variable (modules/config.py check_next), e.g. KOMETA_JELLYFIN_URL, KOMETA_JELLYFIN_TOKEN,
+## KOMETA_TMDB_APIKEY, KOMETA_MDBLIST_APIKEY. Set them in an env file on the host (mode 0600)
+## and pass it to the container with --env-file. Never put a value in this file.
+##
+## Mirrors the Plex config's collection files for the two Jellyfin libraries:
+##   Movies    -> Jellyfin library "Movies"
+##   TV Shows  -> Jellyfin library "Shows"      (library_name; the Plex name is kept as the key)
+##
+## Deliberately left out:
+##   - The admin-only "Streaming" library: it was the usenet-stream pilot, streamed films now live in
+##     "Movies", and it is empty. An entry here would rerun every movie collection file for nothing,
+##     and delete_collections on it would remove boxes the Movies library keeps.
+##   - operations / overlays / remove_overlays: ratings and artwork writes stay on Plex
+##     (artwork lock hazard on Jellyfin, see artifacts FINDINGS.md).
+##   - config/movies/subgenres.yml: all 29 entries are build_collection: false with item_genre, so
+##     it builds no collections and only writes (and locks) Genres on movies. Plexyfin never synced
+##     genres; adding them on Jellyfin is a separate decision.
+##   - playlist_files: Plexyfin syncs no playlists and a Jellyfin playlist sync to every
+##     user is new surface. Decide separately.
+##   - plex / tautulli / webhooks blocks: not used by Jellyfin libraries.
+##
+## DEPENDENCY: many collection files carry radarr_add_missing / sonarr_add_missing (130 and 4
+## collections on prod). Without a radarr:/sonarr: block they build only with #49 (radarr_* /
+## sonarr_* collection keys become a logged no-op), so KOMETA_REF must include #49.
+
+media_servers:
+  jellyfin:
+    type: jellyfin
+    url: <<JELLYFIN_URL>>
+    token: <<JELLYFIN_TOKEN>>
+    timeout: 60
+    # collection_scope: shared   # default. Plexyfin merges same-named Movies+TV boxes into one;
+    #                            # shared keeps that (IMDb Top 250, IMDb Popular, HBO ...).
+
+libraries:
+  Movies:
+    server: jellyfin
+    collection_files: &movie_collection_files
+    - file: config/movies/seasonal.yml
+    - default: basic
+    - default: imdb
+      template_variables:
+        radarr_add_missing: false        # IMDb Popular is a rolling chart; it dragged trending junk into Radarr
+        radarr_add_missing_top: true     # keep seeding IMDb Top 250 only
+        use_lowest: false
+    - default: letterboxd
+      template_variables:
+        use_imdb_top_250: false
+        use_oscars: false
+        minimum_items: 50
+        delete_below_minimum: true
+    - file: config/movies/gremlin-charts.yml
+    - default: oscars
+      template_variables:
+        name_format: Oscars best_picture Winners
+        use_best_director: false
+        use_year_collections: false
+        radarr_add_missing: true
+    - default: bafta
+      template_variables:
+        use_year_collections: false
+    - default: golden
+      template_variables:
+        use_best_director: false
+        use_year_collections: false
+    - default: universe
+      template_variables:
+        use_separator: false
+        minimum_items: 8
+        delete_below_minimum: true
+    - default: decade
+      template_variables:
+        use_separator: false
+        minimum_items: 50
+        limit: 600
+        delete_below_minimum: true
+    - default: based
+      template_variables:
+        use_separator: false
+        minimum_items: 50
+        limit: 600
+        delete_below_minimum: true
+    - default: studio
+      template_variables:
+        use_separator: false
+        minimum_items: 10
+        delete_below_minimum: true
+        use_A24: false
+        exclude:
+        - Pixar
+        - Studio Ghibli
+        - DreamWorks Studios
+        - Illumination Entertainment
+        - Walt Disney Animation Studios
+        - Walt Disney Pictures
+        - Walt Disney Productions
+        - Disney Television Animation
+    - default: director
+      template_variables:
+        use_separator: false
+        minimum_items: 10
+        delete_below_minimum: true
+    - default: writer
+      template_variables:
+        use_separator: false
+        minimum_items: 10
+        delete_below_minimum: true
+    - default: actor
+      template_variables:
+        use_separator: false
+        minimum_items: 20
+        delete_below_minimum: true
+    - default: franchise
+    - file: config/movies/letterboxd-personal.yml
+    - file: config/movies/letterboxd-community.yml
+    - file: config/movies/letterboxd-seeds.yml
+    - file: config/movies/franchise-collections.yml
+    - file: config/movies/monthly.yml
+    - file: config/movies/letterboxd-migraine-core.yml
+    - file: config/movies/letterboxd-giallo.yml
+    - file: config/movies/letterboxd-taskmaster-standup.yml
+    - file: config/movies/kids.yml
+    - file: config/movies/kids-themes.yml
+    - folder: config/members
+
+  TV Shows:
+    server: jellyfin
+    library_name: Shows
+    collection_files:
+    - default: basic
+    - default: imdb
+      template_variables:
+        use_lowest: false
+    - file: config/tv/tv.yml
+    - default: network
+      template_variables:
+        use_separator: false
+        minimum_items: 4
+        delete_below_minimum: true
+
+settings:
+  run_order:
+  - metadata
+  - collections
+  cache: true
+  cache_expiration: 60
+  asset_directory: config/assets
+  asset_folders: true
+  asset_depth: 0
+  create_asset_folders: false
+  prioritize_assets: false
+  dimensional_asset_rename: false
+  download_url_assets: false
+  show_missing_season_assets: false
+  show_missing_episode_assets: false
+  show_asset_not_needed: true
+  # custom order is applied on Jellyfin as DisplayOrder=Default plus member order.
+  default_collection_order: custom
+  # Global default only. About 118 collections set sync_mode: sync themselves (letterboxd-*,
+  # franchise, ...), so the first run removes members those builders no longer return: expected.
+  # minimum_items 1 + delete_below_minimum mirror the Plex config: a collection that resolves to
+  # zero items is deleted, so never run while a Jellyfin library scan is in progress.
+  sync_mode: append
+  minimum_items: 1
+  delete_below_minimum: true
+  delete_not_scheduled: false
+  run_again_delay: 2
+  missing_only_released: false
+  only_filter_missing: false
+  show_unmanaged: true
+  show_unconfigured: true
+  show_filtered: false
+  show_options: true
+  show_missing: true
+  show_missing_assets: true
+  save_report: false
+  tvdb_language: eng
+  item_refresh_delay: 0
+  verify_ssl: true
+
+tmdb:
+  apikey: <<TMDB_APIKEY>>
+  language: en
+  cache_expiration: 60
+
+mdblist:
+  apikey: <<MDBLIST_APIKEY>>
+  cache_expiration: 60
+
+# ---------------------------------------------------------------------------------------
+# TODO (cutover, lead finalises): stream-only fill for the Movies library.
+# Needs the arr no-op fix (fix/jf-arr-keys-noop) and the stream-only fill (feat/skip-streams)
+# on nightly first. Uncomment at cutover; fill the placeholders from the Plex config's radarr
+# block (same instance); keep skip_streams at its default (false = fill is ON).
+#
+# radarr:
+#   url: <<RADARR_URL>>
+#   token: <<RADARR_TOKEN>>
+#   root_folder_path: <same as the Plex config>
+#   quality_profile: <same as the Plex config>
+#   add_missing: false          # the JF run must not become a second acquisition writer
+#   stream_limit: 480           # most movies tagged stream-only per run (default 25)
+#   stream_notify_url: http://<k3s node IP>:30564/    # usenet-stream bridge, one POST {} per run
+#   # stream_tag: stream-only   # default
+#
+# Before the first live stream run (12-08 8 AM): run once with --stream-dry-run
+# (KOMETA_STREAM_DRY_RUN=true) and send the ordered tmdb ids it logs to usenet-stream.
+# ---------------------------------------------------------------------------------------
