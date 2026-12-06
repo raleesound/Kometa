@@ -130,6 +130,7 @@ arguments = {
     "no-countdown": {"args": "nc", "type": "bool", "help": "Run without displaying the countdown"},
     "no-missing": {"args": "nm", "type": "bool", "help": "Run without running the missing section"},
     "no-report": {"args": "nr", "type": "bool", "help": "Run without saving a report"},
+    "stream-dry-run": {"args": "sdr", "type": "bool", "help": "Report the stream-only fill's ordered TMDb ids without changing Radarr"},
     "read-only-config": {"args": "ro", "type": "bool", "help": "Run without writing to the config"},
     "divider": {"args": "d", "type": "str", "default": "=", "help": "Character that divides the sections (Default: '=')"},
     "width": {"args": "w", "type": "int", "default": 100, "help": "Screen Width (Default: 100)"},
@@ -311,7 +312,7 @@ logger = MyLogger("Kometa", default_dir, run_args["width"], run_args["divider"][
 from modules import util  # noqa: E402
 
 util.logger = logger
-from modules import arrivals, exhaustive_reconcile, live_record, live_watch, plex_pacer, timings  # noqa: E402
+from modules import arrivals, exhaustive_reconcile, live_record, live_watch, plex_pacer, streams, timings  # noqa: E402
 
 # Must be set before modules.cache/modules.request are imported below - both read this at import/decoration time, not per-call.
 timings.ENABLED = run_args["timings"]
@@ -740,6 +741,7 @@ def start(attrs):
         attrs["read_only"] = run_args["read-only-config"]
         attrs["no_missing"] = run_args["no-missing"]
         attrs["no_report"] = run_args["no-report"]
+        attrs["stream_dry_run"] = run_args["stream-dry-run"]
         attrs["collection_only"] = run_args["collections-only"]
         attrs["metadata_only"] = run_args["metadata-only"]
         attrs["playlist_only"] = run_args["playlists-only"]
@@ -1090,6 +1092,8 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
     library_status: LibraryRunStatus = {}
     collections_ran = False
     config.run_libraries = []
+    # Collections in Jellyfin/Emby movie libraries report their missing movies here; the stream-only fill tags them once, after every library.
+    config.stream_pool = None if config.run_items else streams.StreamPool()
     for library in config.libraries:
         if library.skip_library:
             logger.info("")
@@ -1346,6 +1350,7 @@ def run_libraries(config) -> tuple[LibraryRunStatus, bool]:
             if config.run_items:
                 item_run_failed = True
         plex_pacer.log_library(library, pacing_start, logger.info)
+    streams.finish(config.stream_pool, config.default_dir, dry_run=config.stream_dry_run)
     if collections_ran and not partial_run:
         expire_live_record(config)
     if collections_ran:
@@ -1461,6 +1466,8 @@ def run_collection(config, library, metadata, requested_collections, music_playl
                     library.status[str(mapping_name)]["radarr"] += radarr_add
                     library.stats["sonarr"] += sonarr_add
                     library.status[str(mapping_name)]["sonarr"] += sonarr_add
+
+                builder.record_streams()
 
                 if builder.exhaustive:
                     builder.run_exhaustive(live_recorder.wanted_before(library.name, builder.name) if live_recorder is not None and not config.run_items else None)

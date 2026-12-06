@@ -57,6 +57,10 @@ radarr:
 | `search`           | Start a search after adding movies.                                        | `true` or **`false`**                                                                                                             |  :fontawesome-solid-circle-xmark:{ .red }  |
 | `plex_path`        | Convert this part of the path to `radarr_path` (used with `add_existing`). | Path string or leave **blank**                                                                                                    |  :fontawesome-solid-circle-xmark:{ .red }  |
 | `radarr_path`      | Target path replacing `plex_path` (used with `add_existing`).              | Path string or leave **blank**                                                                                                    |  :fontawesome-solid-circle-xmark:{ .red }  |
+| `skip_streams` | Jellyfin and Emby movie libraries: turn off the [stream-only fill](../files/arr.md#stream-only-fill). Ignored on Plex. | `true` or **`false`** |  :fontawesome-solid-circle-xmark:{ .red }  |
+| `stream_tag` | Radarr tag for stream-only movies. | Tag name, default **`stream-only`** |  :fontawesome-solid-circle-xmark:{ .red }  |
+| `stream_limit` | Most movies the stream-only fill tags per run, across every collection on this Radarr. | Integer `0` or more, default **`25`** |  :fontawesome-solid-circle-xmark:{ .red }  |
+| `stream_notify_url` | URL that gets one `POST {}` after a run changes stream-only tags. | Any valid URL or leave **blank** |  :fontawesome-solid-circle-xmark:{ .red }  |
 
 </div>
 

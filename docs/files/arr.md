@@ -6,6 +6,7 @@ tags:
   - radarr_add_missing_initial
   - radarr_add_missing_per_week
   - radarr_add_missing_ledger_tag
+  - radarr_skip_streams
   - radarr_add_existing
   - radarr_upgrade_existing
   - radarr_monitor_existing
@@ -150,6 +151,58 @@ collections:
     radarr_add_missing_ledger_tag: kl-staff-picks   # exempt: tagged, not limited
 ```
 
+## Stream-Only Fill
+
+On Jellyfin and Emby movie libraries, Kometa can hand a collection's missing movies to Radarr **without downloading them**, so a streaming bridge that watches a Radarr tag can serve them instead. It is on by default there. Plex libraries ignore it, so nothing changes for Plex users.
+
+For each collection that does not use `radarr_add_missing` or `exhaustive`, Kometa notes the missing movies while the collection runs. After every library has run, it picks one ordered set of movies for the whole run and, in Radarr:
+
+* tags movies that are already in Radarr with the `stream_tag` (default `stream-only`), and
+* adds the rest with that tag, **not monitored and without a search**, using the Radarr service's root folder, quality profile and availability.
+
+It never deletes movies and never changes their monitored state.
+
+### Which movies, and in what order
+
+A movie is a candidate when a collection is missing it, its release date is on or before today (a movie with no release date is skipped until it has one), Radarr has no file for it, and it does not already have the tag. At most `stream_limit` candidates (default 25) are tagged per run, counted across every collection and library that uses the same Radarr. They are taken in this order:
+
+1. **Movies that complete a collection.** Kometa takes the collection with the fewest candidates left and tags all of them, then repeats with the next. Taking a movie counts for every collection it is in. This stops at the first collection whose candidates don't all fit in what is left of the limit.
+2. **Movies in several collections**, most collections first.
+3. **The rest.** Movies from the collection with the shortest list come first.
+
+Within 2 and 3, ties go to the movie whose smallest list is shortest, then to the lower TMDb ID, so the same inputs always give the same order. Movies past the limit are logged with a count per collection and are first in line next run. A `stream_limit` of `0` tags nothing new, but still removes tags as described below.
+
+### Removing the tag
+
+Kometa keeps a ledger, `stream_ledger.json` next to the config file, of the movies it tagged and the collections that wanted them. It removes the tag only from movies in that ledger, and only when every one of those collections ran cleanly this run and none of them lists the movie any more. Tags you or another tool added are never removed. Runs limited to some libraries, collections or items, and collections held back by the [Add Missing Drip](#add-missing-drip), keep their tags until a run covers them.
+
+### Waking the bridge
+
+When `stream_notify_url` is set on the Radarr service and a run added or removed a tag, Kometa sends one `POST` with an empty JSON body (`{}`) to that URL, with a 5-second timeout. It retries once if the connection fails, then logs a warning and moves on. It never fails the run.
+
+### Dry run
+
+Run with `--stream-dry-run` (`KOMETA_STREAM_DRY_RUN=true`) to see what the fill would do. Kometa still reads Radarr, but it changes nothing there, leaves the ledger alone and does not call `stream_notify_url`. It logs the ordered TMDb IDs and the counts per collection, and writes them to `stream_dry_run.json` next to the config file.
+
+### Turning it off
+
+```yaml
+radarr:
+  skip_streams: true          # every library on this Radarr
+
+libraries:
+  Movies:
+    radarr:
+      skip_streams: true      # one library
+
+collections:
+  Staff Picks:
+    tmdb_list: 1234
+    radarr_skip_streams: true # one collection
+```
+
+A collection's `radarr_skip_streams` overrides its library's setting either way.
+
 ## Radarr options {#radarr-definition-settings}
 
 | Attribute | Value | Purpose |
@@ -159,6 +212,7 @@ collections:
 | `radarr_minimum_availability` | `announced`, `cinemas`, `released`, `db` | Override the service's `availability` setting |
 | `radarr_quality_profile` | Radarr quality profile | Override `quality_profile` |
 | `radarr_tags` | YAML list or comma-separated tag string | Override the service's `tag` setting |
+| `radarr_skip_streams` | Boolean | Jellyfin and Emby movie libraries only: keep this collection out of the [Stream-Only Fill](#stream-only-fill). Ignored on Plex |
 
 ### Radarr add settings
 

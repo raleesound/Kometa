@@ -1,13 +1,21 @@
 from arrapi import RadarrAPI
 from arrapi.exceptions import ArrException
 
-from modules import exhaustive_reconcile, timings, util
+from modules import exhaustive_reconcile, streams, timings, util
 from modules.util import Continue, Failed
 
 logger = util.logger
 
 builders = ["radarr_all", "radarr_taglist"]
 availability_translation = {"announced": "announced", "cinemas": "inCinemas", "released": "released", "db": "preDB"}
+STREAM_CHUNK = 100
+
+
+def _chunks(items, size=STREAM_CHUNK):
+    items = list(items)
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
 monitor_translation = {"movie": "movieOnly", "collection": "movieAndCollection", "none": "none"}
 apply_tags_translation = {"": "add", "sync": "replace", "remove": "remove"}
 availability_descriptions = {"announced": "For Announced", "cinemas": "For In Cinemas", "released": "For Released", "db": "For PreDB"}
@@ -44,6 +52,12 @@ class Radarr:
         self.radarr_path = params["radarr_path"] if params["radarr_path"] and params["plex_path"] else ""
         self.plex_path = params["plex_path"] if params["radarr_path"] and params["plex_path"] else ""
         self.ignore_cache = params["ignore_cache"]
+        self.skip_streams = params.get("skip_streams", False)
+        self.stream_tag = (params.get("stream_tag") or streams.STREAM_TAG).lower()
+        self.stream_limit = params.get("stream_limit", streams.STREAM_LIMIT)
+        self.stream_notify_url = params.get("stream_notify_url")
+        if self.stream_notify_url:
+            logger.secret(self.stream_notify_url)
 
     def add_tmdb(self, tmdb_ids, **options):
         _ids = []
@@ -269,6 +283,71 @@ class Radarr:
         if to_remove:
             self.api.edit_multiple_movies(to_remove, tags=[tag], apply_tags="remove", per_request=100)
         return (tagged | set(to_add)) - set(to_remove)
+
+    def stream_state(self, tag):
+        """{tmdb_id: (has_file, carries tag)} for every movie in Radarr, for the stream-only fill."""
+        tag = tag.lower()
+        tag_ids = {t.id for t in self.api.all_tags() if t.label.lower() == tag}
+        return {movie.tmdbId: (bool(getattr(movie, "hasFile", False)), bool(tag_ids.intersection(movie.tagsIds))) for movie in self.api.all_movies()}
+
+    def stream_tag_existing(self, tag, tmdb_ids):
+        """Add the stream tag to movies already in Radarr; monitored state and everything else stay as they are.
+
+        Returns ({tmdb ids tagged}, {tmdb id: reason} for the ones that could not be). arrapi keeps only the last request's movies from an edit of more than
+        ``per_request`` ids, so the ids go in chunks of STREAM_CHUNK and the results are accumulated here."""
+        tagged = []
+        failed = {}
+        for chunk in _chunks(tmdb_ids):
+            edited, not_exists = self.api.edit_multiple_movies(chunk, tags=[tag], apply_tags="add", per_request=STREAM_CHUNK)
+            tagged.extend(movie.tmdbId for movie in edited)
+            for tmdb_id in not_exists:
+                tmdb_id = getattr(tmdb_id, "tmdbId", tmdb_id)
+                logger.info(f"Stream Fill | {tmdb_id} | no longer in Radarr; not tagged")
+                failed[tmdb_id] = "no longer in Radarr"
+        return tagged, failed
+
+    def stream_add(self, tag, tmdb_ids):
+        """Add movies to Radarr unmonitored, never searched, carrying the stream tag.
+
+        Returns ({tmdb ids added or tagged}, {tmdb id: reason} for the ones that could not be)."""
+        movies = []
+        failed = {}
+        for tmdb_id in tmdb_ids:
+            try:
+                movies.append(self.api.get_movie(tmdb_id=tmdb_id))
+            except ArrException as e:
+                logger.info(f"Stream Fill | {tmdb_id:<7} | Radarr cannot look it up: {e}")
+                failed[tmdb_id] = f"lookup failed: {e}"
+        ids = []
+        availability = availability_translation[self.availability]
+        for chunk in _chunks(movies):
+            added, exists, invalid, excluded = self.api.add_multiple_movies(chunk, self.root_folder_path, self.quality_profile, False, False, availability, [tag], per_request=STREAM_CHUNK)
+            for movie in added:
+                logger.info(f"Stream Fill | {movie.tmdbId:<7} | added to Radarr unmonitored | {movie.title}")
+            ids.extend(movie.tmdbId for movie in added)
+            if exists:
+                done, bad = self.stream_tag_existing(tag, [movie.tmdbId for movie in exists])
+                ids.extend(done)
+                failed.update(bad)
+            if invalid:
+                logger.info(f"Stream Fill: Radarr rejected {len(invalid)} TMDb id(s): {invalid}")
+                for item in invalid:
+                    failed[getattr(item, "tmdbId", item)] = "rejected by Radarr"
+            if excluded:
+                logger.info(f"Stream Fill: {len(excluded)} TMDb id(s) on Radarr's exclusion list, not added: {excluded}")
+                for item in excluded:
+                    failed[item] = "on Radarr's exclusion list"
+        return ids, failed
+
+    def stream_untag(self, tag, tmdb_ids):
+        """Remove only the stream tag; the movies stay in Radarr. Returns the TMDb ids untagged."""
+        untagged = []
+        for chunk in _chunks(tmdb_ids):
+            edited, _ = self.api.edit_multiple_movies(chunk, tags=[tag], apply_tags="remove", per_request=STREAM_CHUNK)
+            for movie in edited:
+                logger.info(f"Stream Fill | {movie.tmdbId:<7} | left every list; stream tag removed | {movie.title}")
+            untagged.extend(movie.tmdbId for movie in edited)
+        return untagged
 
     def remove_all_with_tags(self, tags):
         lower_tags = [_t.lower() for _t in tags]

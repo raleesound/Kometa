@@ -2123,6 +2123,29 @@
             "null"
           ]
         },
+        "skip_streams": {
+          "type": "boolean",
+          "description": "Jellyfin and Emby movie libraries only: turn off the stream-only fill, which tags each collection's missing movies in Radarr (unmonitored, no search) so a streaming bridge can serve them. Ignored on Plex."
+        },
+        "stream_tag": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Radarr tag for stream-only movies. Default stream-only."
+        },
+        "stream_limit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Most movies the stream-only fill tags per run, across every collection on this Radarr. Default 25."
+        },
+        "stream_notify_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "URL that receives one POST with an empty JSON body after a run changes stream-only tags."
+        },
         "radarr_path": {
           "type": [
             "string",
@@ -2226,6 +2249,29 @@
             "string",
             "null"
           ]
+        },
+        "skip_streams": {
+          "type": "boolean",
+          "description": "Jellyfin and Emby movie libraries only: turn off the stream-only fill, which tags each collection's missing movies in Radarr (unmonitored, no search) so a streaming bridge can serve them. Ignored on Plex."
+        },
+        "stream_tag": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Radarr tag for stream-only movies. Default stream-only."
+        },
+        "stream_limit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Most movies the stream-only fill tags per run, across every collection on this Radarr. Default 25."
+        },
+        "stream_notify_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "URL that receives one POST with an empty JSON body after a run changes stream-only tags."
         },
         "radarr_path": {
           "type": [
