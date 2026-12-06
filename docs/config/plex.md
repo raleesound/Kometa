@@ -20,6 +20,9 @@ plex:
   empty_trash: true
   optimize: false
   verify_ssl:
+  write_delay: 1
+  write_slow_threshold: 1
+  write_backoff_factor: 2
 ```
 
 <div class="annotate" markdown>
@@ -34,11 +37,26 @@ plex:
 | `empty_trash`   | Run [Empty Trash](https://support.plex.tv/articles/200289326-emptying-library-trash/) after all collection files have been processed. | `true`, **`false`**, or any [schedule option](schedule.md)                |  :fontawesome-solid-circle-xmark:{ .red }  |
 | `optimize`      | Run [Optimize Database](https://support.plex.tv/articles/226836308-help/) after all collection files have been processed.             | `true`, **`false`**, or any [schedule option](schedule.md)                |  :fontawesome-solid-circle-xmark:{ .red }  | 
 | `verify_ssl`    | Enable or disable SSL verification for Plex only                                                                                      | `true`, **`false`**, or leave **blank**                                   |  :fontawesome-solid-circle-xmark:{ .red }  |
+| `write_delay`   | Seconds to wait after each write to Plex before the next one. Only the global `plex` block sets this; it applies to every Plex library. | Number, e.g. **`1`**; `0` turns it off | :fontawesome-solid-circle-xmark:{ .red } |
+| `write_slow_threshold` | A write that takes at least this many seconds is slow, and the next write waits `write_backoff_factor` times as long. Global `plex` block only. | Number, e.g. **`1`**; `0` turns it off | :fontawesome-solid-circle-xmark:{ .red } |
+| `write_backoff_factor` | Multiple of a slow or failed write's duration to wait before the next write. Global `plex` block only. | Number, e.g. **`2`**; `0` turns it off | :fontawesome-solid-circle-xmark:{ .red } |
 
 </div>
 
 1.  You cannot use `https://app.plex.tv` as your `url` as that is invalid, you **must** provide the direct address you use to access your server.  There have been instances of issues when Kometa tries to communicate with Plex via a Proxy, so we suggest that Kometa is given direct, unfettered access to Plex to avoid any middle-man issues.
 2.  If you need help finding your Plex Authentication Token, please see Plex's [support article](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). **Do not** use the Plex Token found in Plex's Preferences.xml file and **do not** use the token that you get via https://app.plex.tv.
+
+## Write pacing
+
+Plex stores its library in a SQLite database that accepts one writer at a time. Collection writes such as sorting a collection (one request per moved item), adding or removing items, and deleting a collection each hold that lock for between half a second and several seconds. Sent back to back, they leave no room for other writers, and Plex fails other clients' writes, such as a player marking an episode as watched, after waiting ten seconds.
+
+Kometa therefore paces every PUT, POST and DELETE it sends to a Plex server:
+
+* after each write it waits `write_delay` seconds before the next write, counted from the end of the write, so reads in between count toward the wait;
+* after a write that took `write_slow_threshold` seconds or more it waits `write_backoff_factor` times that write's duration instead, which keeps Kometa's share of the database lock to a third or less with the defaults;
+* each write that fails with a 5xx error or a timeout doubles the wait, up to 32 times, and each healthy write halves it again. No wait is longer than 60 seconds.
+
+Reads are never delayed. Set both `write_delay` and `write_backoff_factor` to `0` to turn pacing off.
 
 If you set `optimize: true`, you may find that Plex becomes temporarily unresponsive after Kometa has finished running,  this is normal and expected behaviour which is reproducible if you run Optimize Database within the Plex UI.
 
