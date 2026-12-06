@@ -253,11 +253,13 @@ sync_collections() {
   echo "==> Syncing curated collection YAML -> ${dest}"
   # --delete so a collection file removed from git is removed here too. Scoped to
   # the curated dirs ONLY. Backups predating git are preserved until the import is
-  # proven; drop --exclude once you trust the history.
+  # proven; drop --exclude once you trust the history. <dir>/assets is never in
+  # git: on Plex it holds the posters, and in the Jellyfin config dir it is the
+  # (empty, host-side) mountpoint for them, which --delete would otherwise remove.
   for d in "$@"; do
     [[ -d "collections/$d" ]] || continue
     mkdir -p "${dest}/${d}"
-    rsync -a --delete \
+    rsync -a --delete --filter='protect /assets/' \
       --include='*/' --include='*.yml' --include='*.yaml' --include='*.txt' --exclude='*' \
       --filter='protect *.bak*' \
       "collections/${d}/" "${dest}/${d}/"

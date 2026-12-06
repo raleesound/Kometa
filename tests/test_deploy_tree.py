@@ -130,3 +130,22 @@ def test_deploy_builds_from_files_that_exist():
     assert {"docker/Dockerfile.base", "Dockerfile", "VERSION", ".dockerignore"} <= referenced, referenced
     missing = sorted(path for path in referenced if not (REPO_ROOT / path).exists())
     assert not missing, f"deploy.sh reads files the source tree does not have: {missing}"
+
+
+@pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync not installed")
+def test_sync_keeps_empty_assets_mountpoint(tmp_path):
+    # In the Jellyfin config dir, movies/assets is an empty host-side mountpoint for the
+    # read-only poster mount. The collection sync must not --delete it.
+    script = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    m = re.search(r"rsync -a --delete (.*?)\"collections/", script, re.S)
+    assert m, "collection rsync not found in deploy.sh"
+    filters = re.findall(r"--(?:include|exclude|filter)='[^']*'", m.group(1))
+    assert "--filter='protect /assets/'" in filters
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    (src).mkdir()
+    (src / "a.yml").write_text("x: 1\n")
+    (dst / "assets").mkdir(parents=True)
+    args = [f.replace("'", "") for f in filters]
+    subprocess.run(["rsync", "-a", "--delete", *args, f"{src}/", f"{dst}/"], check=True)
+    assert (dst / "assets").is_dir()
+    assert (dst / "a.yml").is_file()
