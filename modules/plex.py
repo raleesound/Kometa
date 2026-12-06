@@ -18,7 +18,7 @@ from plexapi.video import Episode, Movie, Season, Show
 from requests.exceptions import ConnectionError, ConnectTimeout, ReadTimeout
 from tenacity import retry, retry_if_exception, retry_if_exception_type, retry_if_not_exception_type, stop_after_attempt, wait_chain, wait_fixed
 
-from modules import builder, timings, util
+from modules import builder, plex_pacer, timings, util
 from modules.library import Library
 from modules.media_server import Capability, PlexMediaServer
 from modules.poster import ImageData
@@ -984,6 +984,9 @@ class Plex(Library):
             self.session = self.config.Requests.create_session()
         self.token = server.token
         self.timeout = server.timeout
+        # Every Plex write (plexapi and Kometa's own raw queries alike) goes out through this session, so pacing it here covers them all.
+        pacer_settings = {attr: default if self.plex.get(attr) is None else self.plex[attr] for attr, default in plex_pacer.CONFIG_DEFAULTS.items()}
+        self.write_pacer = plex_pacer.install(self.session, self.url, **pacer_settings)
         logger.secret(self.url)
         logger.secret(self.token)
         try:
@@ -993,6 +996,10 @@ class Plex(Library):
             os.environ["PLEXAPI_PLEXAPI_TIMEOUT"] = str(self.timeout)
             logger.info(f"Connected to server {self.PlexServer.friendlyName} version {self.PlexServer.version}")
             logger.info(f"Running on {self.PlexServer.platform} version {self.PlexServer.platformVersion}")
+            if self.write_pacer.enabled:
+                logger.info(f"Plex write pacing: {self.write_pacer.write_delay:g}s between writes, {self.write_pacer.write_backoff_factor:g}x a write's duration after writes of {self.write_pacer.write_slow_threshold:g}s or more")
+            else:
+                logger.info("Plex write pacing: off")
             srv_settings = self.PlexServer.settings
             try:
                 db_cache = srv_settings.get("DatabaseCacheSize")
