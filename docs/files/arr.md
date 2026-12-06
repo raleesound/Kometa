@@ -69,6 +69,10 @@ its dictionary. For source selection, see the
     definition options. Radarr/Sonarr values inherit their global/library
     configuration unless overridden here.
 
+    A `radarr_*` or `sonarr_*` definition option on a library where that service
+    is not configured is ignored with an info log line, and the collection is
+    still built. The Radarr and Sonarr builders still need the service.
+
 ## Adding to arr
 
 | Option | Selects for addition |

@@ -2018,6 +2018,10 @@ class CollectionBuilder:
                     raise ServiceError(f"{self.Type} Error: '{method_final}' requires WeTrakr to be configured")
                 elif not self.library.Seerr and "seerr" in method_name:
                     raise ServiceError(f"{self.Type} Error: '{method_final}' requires Seerr to be configured")
+                elif not self.library.Radarr and method_name in radarr_details:
+                    self._ignore_arr_detail("Radarr", method_name, method_final, method_data)
+                elif not self.library.Sonarr and method_name in sonarr_details:
+                    self._ignore_arr_detail("Sonarr", method_name, method_final, method_data)
                 elif not self.library.Radarr and "radarr" in method_name:
                     raise ServiceError(f"{self.Type} Error: '{method_final}' requires Radarr to be configured")
                 elif not self.library.Sonarr and "sonarr" in method_name:
@@ -2219,6 +2223,12 @@ class CollectionBuilder:
             self.sonarr_details["upgrade_existing"] = self.library.Sonarr.upgrade_existing if self.library.Sonarr else False
         if "monitor_existing" not in self.sonarr_details:
             self.sonarr_details["monitor_existing"] = self.library.Sonarr.monitor_existing if self.library.Sonarr else False
+
+        for arr, arr_details in ((self.library.Radarr, self.radarr_details), (self.library.Sonarr, self.sonarr_details)):
+            if not arr:
+                # Keys that were ignored because the service is not configured must not switch anything on.
+                for key in ("add_missing", "add_existing", "upgrade_existing", "monitor_existing"):
+                    arr_details[key] = False
 
         if self.smart_url or self.collectionless or self.library.is_music:
             self.radarr_details["add_missing"] = False
@@ -2573,6 +2583,12 @@ class CollectionBuilder:
         if not add_budget.valid_ledger_tag(tag):
             raise BuilderValidationError(f"{self.Type} Error: {method_name} attribute must only contain letters, numbers and hyphens")
         return tag
+
+    def _ignore_arr_detail(self, service, method_name, method_final, method_data):
+        """A radarr_*/sonarr_* attribute with no service configured is a no-op, not an error. The value is still type-checked."""
+        if method_name not in ("item_radarr_tag", "item_sonarr_tag"):
+            (self._radarr if service == "Radarr" else self._sonarr)(method_name, method_data)
+        logger.info(f"{self.Type} Info: {method_final} ignored: {service} is not configured for this library")
 
     def _radarr(self, method_name, method_data):
         if method_name in [
