@@ -24,9 +24,10 @@ Radarr sends no webhook when an existing movie only gains a tag, so after a run 
 import hashlib
 import json
 import os
+import tempfile
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import requests
 
@@ -40,6 +41,7 @@ LEDGER_FILE = "stream_ledger.json"
 DRY_RUN_FILE = "stream_dry_run.json"
 NOTIFY_TIMEOUT = 5
 NOTIFY_RETRY_DELAY = 3
+STREAM_FAILED_RETRY_DAYS = 7
 
 TIER_COMPLETES = 1
 TIER_SHARED = 2
@@ -98,7 +100,7 @@ class StreamPool:
     def record(self, library, collection, missing_with_names, release, on_list, blocked=False):
         radarr = library.Radarr
         tag = (getattr(radarr, "stream_tag", None) or STREAM_TAG).lower()
-        key = (radarr_key(radarr.url), tag)
+        key = (radarr_key(radarr.url, tag), tag)
         group = self.groups.get(key)
         if group is None:
             group = self.groups[key] = Group(radarr, tag)
@@ -110,9 +112,9 @@ class StreamPool:
         group.entries.append(Entry(f"{library.name}/{collection}", missing, {_id: release.get(_id) for _id in missing}, set(on_list), blocked))
 
 
-def radarr_key(url):
-    """Ledger key for a Radarr: a hash, so the ledger file never holds the URL."""
-    return hashlib.sha1(str(url).rstrip("/").lower().encode("utf-8")).hexdigest()[:12]
+def radarr_key(url, tag):
+    """Ledger key for a Radarr and stream tag: a hash, so the ledger file never holds the URL. Two tags on one Radarr never share a ledger."""
+    return hashlib.sha1(f"{str(url).rstrip('/').lower()}|{str(tag).lower()}".encode("utf-8")).hexdigest()[:12]
 
 
 @dataclass
@@ -122,16 +124,18 @@ class Plan:
     unreleased: set = field(default_factory=set)
     has_file: set = field(default_factory=set)
     streaming: set = field(default_factory=set)  # already carry the tag
+    backoff: set = field(default_factory=set)  # failed recently; not retried until the backoff ends
     per_collection: dict = field(default_factory=dict)  # key -> {"missing", "streaming", "chosen", "deferred", "skipped"}
 
 
-def plan_streams(entries, state, limit, today):
+def plan_streams(entries, state, limit, today, skip=frozenset()):
     """Order this run's stream quota. Deterministic for the same input.
 
     entries: Entry list.
     state:   {tmdb_id: (has_file, tagged)} for every movie in Radarr.
     limit:   new tags allowed this run.
     today:   date; titles released after it are skipped.
+    skip:    tmdb ids that failed recently; they are not candidates and cost no quota.
     """
     plan = Plan()
     cands = {}
@@ -145,6 +149,8 @@ def plan_streams(entries, state, limit, today):
                 plan.has_file.add(_id)
             elif not released(entry.release.get(_id), today):
                 plan.unreleased.add(_id)
+            elif _id in skip:
+                plan.backoff.add(_id)
             else:
                 mine.add(_id)
         cands[entry.key] = mine
@@ -218,27 +224,80 @@ def plan_untags(entries, ledger, state):
     return untag, keep
 
 
-def load_ledger(path, key):
+@dataclass
+class Ledger:
+    """What Kometa has done on one Radarr for one stream tag.
+
+    tagged:  {tmdb_id: [collection keys]} movies Kometa tagged; only these are ever untagged.
+    pending: {tmdb_id: [collection keys]} planned before a Radarr write; adopted next run if Radarr carries the tag, dropped if not.
+    failed:  {tmdb_id: {"reason", "first_failed", "last_failed"}} titles Radarr would not take; not retried for STREAM_FAILED_RETRY_DAYS.
+    """
+
+    tagged: dict = field(default_factory=dict)
+    pending: dict = field(default_factory=dict)
+    failed: dict = field(default_factory=dict)
+
+    def backoff(self, today):
+        """tmdb ids whose last failure is still inside the retry window."""
+        window = timedelta(days=STREAM_FAILED_RETRY_DAYS)
+        return {_id for _id, f in self.failed.items() if date.fromisoformat(f["last_failed"]) + window > today}
+
+    def fail(self, _id, reason, today):
+        first = self.failed.get(_id, {}).get("first_failed", today.isoformat())
+        self.failed[_id] = {"reason": reason, "first_failed": first, "last_failed": today.isoformat()}
+
+
+def _read_ledger_file(path):
+    """The whole ledger file as a dict ({} when there is none). Raises OSError or ValueError when it cannot be read or is not a JSON object."""
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as e:
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    return data
+
+
+def load_ledger(path, key):
+    try:
+        section = _read_ledger_file(path).get(key, {})
+        if not isinstance(section, dict):
+            raise ValueError("ledger entry is not a JSON object")
+        return Ledger(
+            tagged={int(_id): list(colls) for _id, colls in section.get("tagged", {}).items()},
+            pending={int(_id): list(colls) for _id, colls in section.get("pending", {}).items()},
+            failed={int(_id): dict(f) for _id, f in section.get("failed", {}).items()},
+        )
+    except (OSError, ValueError, TypeError, AttributeError) as e:
         raise util.Failed(f"Stream Ledger Error: cannot read {path}: {e}")
-    return {int(_id): list(colls) for _id, colls in data.get(key, {}).items()}
 
 
 def save_ledger(path, key, ledger):
-    data = {}
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-    data[key] = {str(_id): colls for _id, colls in sorted(ledger.items())}
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2, sort_keys=True)
-    os.replace(tmp, path)
+    """Write this Radarr's ledger section atomically. A corrupt file is moved aside (never silently overwritten) and an error logged."""
+    try:
+        data = _read_ledger_file(path)
+    except (OSError, ValueError) as e:
+        aside = f"{path}.corrupt-{int(time.time())}"
+        os.replace(path, aside)
+        logger.error(f"Stream Ledger Error: {path} is corrupt ({e}); moved to {aside} and starting a fresh ledger")
+        data = {}
+    data[key] = {
+        "tagged": {str(_id): colls for _id, colls in sorted(ledger.tagged.items())},
+        "pending": {str(_id): colls for _id, colls in sorted(ledger.pending.items())},
+        "failed": {str(_id): f for _id, f in sorted(ledger.failed.items())},
+    }
+    handle, tmp = tempfile.mkstemp(prefix=f"{os.path.basename(path)}.", suffix=".tmp", dir=os.path.dirname(path) or ".")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump(data, out, indent=2, sort_keys=True)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 def notify(url, sleep=time.sleep):
@@ -279,15 +338,39 @@ def finish(pool, default_dir, dry_run=False, today=None, sleep=time.sleep):
 
 def _run_group(group, default_dir, dry_run, today, sleep):
     radarr = group.radarr
-    key = radarr_key(radarr.url)
+    key = radarr_key(radarr.url, group.tag)
     ledger_path = os.path.join(default_dir, LEDGER_FILE)
     logger.info("")
     logger.separator(f"Stream Fill ({group.tag}){' Dry Run' if dry_run else ''}", space=False, border=False)
     state = radarr.stream_state(group.tag)
-    plan = plan_streams(group.entries, state, group.limit, today)
     titles = {}
+    listed = set()
     for entry in group.entries:
         titles.update(entry.missing)
+        listed |= entry.on_list | set(entry.missing)
+
+    try:
+        ledger = load_ledger(ledger_path, key)
+    except (util.Failed, OSError, ValueError) as e:
+        if not dry_run:
+            logger.error(f"{e}; tagging and untagging nothing for {group.tag} this run")
+            return
+        logger.error(f"{e}; the dry run assumes an empty ledger")
+        ledger = Ledger()
+
+    # A crash between the ledger intent and the Radarr write leaves pending ids: Radarr carrying the tag means the write landed, so adopt; else drop.
+    for _id, colls in ledger.pending.items():
+        if state.get(_id, (False, False))[1]:
+            ledger.tagged[_id] = colls
+    ledger.pending = {}
+    # Never adopt on a guess: a human could have set the tag too. Say so instead; manual tags are never removed.
+    orphans = sorted(_id for _id, (has_file, tagged) in state.items() if tagged and not has_file and _id in listed and _id not in ledger.tagged)
+    if orphans:
+        logger.warning(f"Stream Fill ({group.tag}): {len(orphans)} movie(s) carry the tag, have no file and are on a list but are not in the ledger; left alone (first 20 tmdb ids): {orphans[:20]}")
+    ledger.failed = {_id: f for _id, f in ledger.failed.items() if _id in ledger.backoff(today) or _id in listed}
+    untag, keep = plan_untags(group.entries, ledger.tagged, state)
+    skip = ledger.backoff(today)
+    plan = plan_streams(group.entries, state, group.limit, today, skip)
 
     logger.info("")
     for entry in sorted(group.entries, key=lambda e: e.key):
@@ -297,14 +380,7 @@ def _run_group(group, default_dir, dry_run, today, sleep):
     candidates = len(plan.ordered) + len(plan.deferred)
     logger.info("")
     logger.info(f"Stream Fill ({group.tag}): {candidates} to stream across {len(group.entries)} collections, limit {group.limit} this run: {len(plan.ordered)} now, {len(plan.deferred)} deferred to later runs")
-    logger.info(f"Stream Fill ({group.tag}): {len(plan.streaming)} already streaming, {len(plan.has_file)} have a file in Radarr, {len(plan.unreleased)} unreleased or undated")
-
-    try:
-        ledger = load_ledger(ledger_path, key)
-        untag, keep = plan_untags(group.entries, ledger, state)
-    except (util.Failed, OSError, ValueError) as e:
-        logger.error(f"{e}; removing no stream tags this run")
-        ledger, untag, keep = None, [], {}
+    logger.info(f"Stream Fill ({group.tag}): {len(plan.streaming)} already streaming, {len(plan.has_file)} have a file in Radarr, {len(plan.unreleased)} unreleased or undated, {len(plan.backoff)} backing off after a failure")
 
     if dry_run:
         logger.info("")
@@ -321,6 +397,7 @@ def _run_group(group, default_dir, dry_run, today, sleep):
             "already_streaming": len(plan.streaming),
             "has_file": len(plan.has_file),
             "unreleased": len(plan.unreleased),
+            "backoff": len(plan.backoff),
             "would_untag": untag,
             "per_collection": plan.per_collection,
         }
@@ -330,27 +407,56 @@ def _run_group(group, default_dir, dry_run, today, sleep):
         logger.info(f"Stream Dry Run: no Radarr changes made; ordered ids written to {path}")
         return
 
-    ordered = [_id for _id, _ in plan.ordered]
-    in_radarr = [_id for _id in ordered if _id in state]
-    new = [_id for _id in ordered if _id not in state]
-    tagged = set()
-    if in_radarr:
-        tagged.update(radarr.stream_tag_existing(group.tag, in_radarr))
-    if new:
-        tagged.update(radarr.stream_add(group.tag, new))
+    # Movies to untag stay in the ledger until Radarr confirms the untag.
+    ledger.tagged = {**keep, **{_id: ledger.tagged[_id] for _id in untag}}
+    tagged_now = set()
     removed = []
-    if untag:
-        removed = radarr.stream_untag(group.tag, untag)
-    logger.info(f"Stream Fill ({group.tag}): tagged {len(tagged)}, untagged {len(removed)}")
-
-    if ledger is not None:
-        for _id in tagged:
-            keep[_id] = sorted({entry.key for entry in group.entries if _id in entry.missing})
-        for _id in untag:
-            if _id not in removed:
-                keep[_id] = ledger[_id]
-        save_ledger(ledger_path, key, keep)
-
-    if (tagged or removed) and group.notify_urls:
-        for url in group.notify_urls:
-            notify(url, sleep=sleep)
+    attempted = False
+    crashed = True
+    try:
+        remaining = max(int(group.limit), 0)
+        while remaining > 0:
+            if plan is None:
+                plan = plan_streams(group.entries, state, remaining, today, skip)
+            ordered = [_id for _id, _ in plan.ordered]
+            plan = None
+            if not ordered:
+                break
+            collections = {_id: sorted({entry.key for entry in group.entries if _id in entry.missing}) for _id in ordered}
+            # Intent first: if the run dies mid-write, the next run can tell what it was doing.
+            ledger.pending.update(collections)
+            save_ledger(ledger_path, key, ledger)
+            attempted = True
+            done, failed = [], {}
+            existing = [_id for _id in ordered if _id in state]
+            new = [_id for _id in ordered if _id not in state]
+            for ids, write in ((existing, radarr.stream_tag_existing), (new, radarr.stream_add)):
+                if ids:
+                    ok, bad = write(group.tag, ids)
+                    done.extend(ok)
+                    failed.update(bad)
+            wrote = {_id for _id in done if _id in collections}
+            for _id in ordered:
+                ledger.pending.pop(_id, None)
+                if _id in wrote:
+                    ledger.tagged[_id] = collections[_id]
+                    ledger.failed.pop(_id, None)
+                    state[_id] = (False, True)
+                else:
+                    ledger.fail(_id, failed.get(_id, "Radarr returned no result"), today)
+                    skip.add(_id)
+            tagged_now |= wrote
+            remaining -= len(wrote)  # only a successful write spends quota; failures are topped up from the next candidates
+            save_ledger(ledger_path, key, ledger)
+        if untag:
+            removed = radarr.stream_untag(group.tag, untag)
+            for _id in removed:
+                ledger.tagged.pop(_id, None)
+        save_ledger(ledger_path, key, ledger)  # also records adopted pending ids and expired failures
+        logger.info(f"Stream Fill ({group.tag}): tagged {len(tagged_now)}, untagged {len(removed)}, {len(ledger.failed)} failing and backing off")
+        crashed = False
+    finally:
+        # A crash after a Radarr write may still have changed tags: wake the bridge anyway.
+        if (tagged_now or removed or (attempted and crashed)) and group.notify_urls:
+            for url in group.notify_urls:
+                notify(url, sleep=sleep)

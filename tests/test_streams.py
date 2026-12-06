@@ -178,6 +178,19 @@ def _pool(radarr, *entries_):
     return pool
 
 
+def _ledger_json(radarr, tagged=None, pending=None, failed=None):
+    section = {
+        "tagged": {str(i): c for i, c in (tagged or {}).items()},
+        "pending": {str(i): c for i, c in (pending or {}).items()},
+        "failed": {str(i): f for i, f in (failed or {}).items()},
+    }
+    return json.dumps({streams.radarr_key(radarr.url, TAG): section})
+
+
+def _section(path, radarr):
+    return json.loads(path.read_text())[streams.radarr_key(radarr.url, TAG)]
+
+
 def _writes(radarr):
     return radarr.api.add_multiple_movies.call_args_list + radarr.api.edit_multiple_movies.call_args_list + radarr.api.delete_multiple_movies.call_args_list
 
@@ -193,7 +206,7 @@ class TestFinish:
         assert [m.tmdbId for m in args[0]] == [3]
         assert args[1:] == ("/movies", "HD", False, False, "announced", [TAG])
         ledger = json.loads((tmp_path / streams.LEDGER_FILE).read_text())
-        assert ledger[streams.radarr_key(r.url)] == {"1": ["Movies/A"], "3": ["Movies/A"]}
+        assert ledger[streams.radarr_key(r.url, TAG)] == {"tagged": {"1": ["Movies/A"], "3": ["Movies/A"]}, "pending": {}, "failed": {}}
         post.assert_not_called()  # no stream_notify_url
 
     def test_never_tags_more_than_the_limit(self, tmp_path):
@@ -204,17 +217,17 @@ class TestFinish:
     def test_untags_what_left_and_never_deletes(self, tmp_path):
         r = _radarr([_movie(7, tagged=True), _movie(8, tagged=True)])
         path = tmp_path / streams.LEDGER_FILE
-        path.write_text(json.dumps({streams.radarr_key(r.url): {"7": ["Movies/A"]}}))
+        path.write_text(_ledger_json(r, {7: ["Movies/A"]}))
         streams.finish(_pool(r, ("A", [], [], False)), str(tmp_path), today=TODAY)
         r.api.edit_multiple_movies.assert_called_once_with([7], tags=[TAG], apply_tags="remove", per_request=100)
         r.api.delete_multiple_movies.assert_not_called()
-        assert json.loads(path.read_text())[streams.radarr_key(r.url)] == {}
+        assert json.loads(path.read_text())[streams.radarr_key(r.url, TAG)]["tagged"] == {}
 
     def test_dry_run_makes_no_radarr_writes_and_reports_the_order(self, tmp_path, monkeypatch):
         post = MagicMock()
         monkeypatch.setattr(streams.requests, "post", post)
         r = _radarr([_movie(7, tagged=True)], notify="http://bridge.example/wake")
-        (tmp_path / streams.LEDGER_FILE).write_text(json.dumps({streams.radarr_key(r.url): {"7": ["Movies/A"]}}))
+        (tmp_path / streams.LEDGER_FILE).write_text(_ledger_json(r, {7: ["Movies/A"]}))
         streams.finish(_pool(r, ("A", [1, 2, 3], [], False), ("B", [4], [], False)), str(tmp_path), dry_run=True, today=TODAY)
         assert _writes(r) == []
         r.api.get_movie.assert_not_called()
@@ -223,7 +236,7 @@ class TestFinish:
         assert [o["tmdb_id"] for o in report["ordered"]] == [4, 1, 2, 3]
         assert report["candidates"] == 4 and report["deferred"] == 0 and report["would_untag"] == [7]
         # the ledger is untouched by a dry run
-        assert json.loads((tmp_path / streams.LEDGER_FILE).read_text()) == {streams.radarr_key(r.url): {"7": ["Movies/A"]}}
+        assert json.loads((tmp_path / streams.LEDGER_FILE).read_text()) == json.loads(_ledger_json(r, {7: ["Movies/A"]}))
 
     def test_wakes_the_bridge_once_when_tags_changed(self, tmp_path, monkeypatch):
         post = MagicMock(return_value=SimpleNamespace(status_code=202))
@@ -246,12 +259,149 @@ class TestFinish:
         streams.finish(_pool(r, ("A", [1], [], False)), str(tmp_path), today=TODAY)
         assert any("radarr down" in m for m in _quiet.error_messages)
 
-    def test_an_unreadable_ledger_removes_nothing_but_still_tags(self, tmp_path):
+    def test_an_unreadable_ledger_tags_and_untags_nothing(self, tmp_path, _quiet):
         (tmp_path / streams.LEDGER_FILE).write_text("{not json")
         r = _radarr([_movie(7, tagged=True)])
         streams.finish(_pool(r, ("A", [1], [], False)), str(tmp_path), today=TODAY)
-        assert r.api.add_multiple_movies.called
-        r.api.edit_multiple_movies.assert_not_called()
+        assert _writes(r) == []
+        assert any("Stream Ledger Error" in m for m in _quiet.error_messages)
+        assert (tmp_path / streams.LEDGER_FILE).read_text() == "{not json"
+
+    def test_an_empty_ledger_file_is_unreadable_too(self, tmp_path):
+        (tmp_path / streams.LEDGER_FILE).write_text("")
+        r = _radarr([])
+        streams.finish(_pool(r, ("A", [1], [], False)), str(tmp_path), today=TODAY)
+        assert _writes(r) == []
+
+    def test_save_never_overwrites_a_corrupt_ledger_silently(self, tmp_path, _quiet):
+        path = tmp_path / streams.LEDGER_FILE
+        path.write_text("{oops")
+        streams.save_ledger(str(path), "k", streams.Ledger(tagged={1: ["Movies/A"]}))
+        assert json.loads(path.read_text())["k"]["tagged"] == {"1": ["Movies/A"]}
+        aside = [p for p in tmp_path.iterdir() if ".corrupt-" in p.name]
+        assert len(aside) == 1 and aside[0].read_text() == "{oops"
+        assert any("corrupt" in m for m in _quiet.error_messages)
+        assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+    def test_the_ledger_key_includes_the_tag(self):
+        assert streams.radarr_key("http://r", "stream-only") != streams.radarr_key("http://r", "other")
+        assert streams.radarr_key("http://r/", "Stream-Only") == streams.radarr_key("http://r", "stream-only")
+
+    def test_intent_is_saved_before_the_radarr_write(self, tmp_path):
+        r = _radarr([])
+        path = tmp_path / streams.LEDGER_FILE
+        seen = {}
+
+        def add(movies, *a, **k):
+            seen["pending"] = _section(path, r)["pending"]
+            return list(movies), [], [], []
+
+        r.api.add_multiple_movies.side_effect = add
+        streams.finish(_pool(r, ("A", [1, 2], [], False)), str(tmp_path), today=TODAY)
+        assert seen["pending"] == {"1": ["Movies/A"], "2": ["Movies/A"]}
+        assert _section(path, r)["pending"] == {}
+
+    def test_a_crash_mid_write_keeps_pending_and_still_wakes_the_bridge(self, tmp_path, monkeypatch):
+        post = MagicMock(return_value=SimpleNamespace(status_code=202))
+        monkeypatch.setattr(streams.requests, "post", post)
+        r = _radarr([], notify="http://bridge.example/wake")
+        r.api.add_multiple_movies.side_effect = RuntimeError("boom")
+        streams.finish(_pool(r, ("A", [1], [], False)), str(tmp_path), today=TODAY)
+        assert _section(tmp_path / streams.LEDGER_FILE, r)["pending"] == {"1": ["Movies/A"]}
+        post.assert_called_once()
+
+    def test_next_run_adopts_pending_ids_that_carry_the_tag_and_drops_the_rest(self, tmp_path):
+        r = _radarr([_movie(1, tagged=True), _movie(2)])
+        path = tmp_path / streams.LEDGER_FILE
+        path.write_text(_ledger_json(r, pending={1: ["Movies/A"], 2: ["Movies/A"]}))
+        streams.finish(_pool(r, ("A", [1], [], False)), str(tmp_path), today=TODAY)
+        section = _section(path, r)
+        assert section["tagged"] == {"1": ["Movies/A"]} and section["pending"] == {}
+
+    def test_untagged_orphans_are_warned_about_never_adopted_or_untagged(self, tmp_path, _quiet):
+        r = _radarr([_movie(5, tagged=True), _movie(6, tagged=True, has_file=True)])
+        streams.finish(_pool(r, ("A", [5, 6], [], False)), str(tmp_path), today=TODAY)
+        assert any("1 movie(s)" in m and "[5]" in m for m in _quiet.warning_messages)
+        assert _writes(r) == []
+        assert _section(tmp_path / streams.LEDGER_FILE, r)["tagged"] == {}
+
+
+class TestFailures:
+    def test_failed_titles_do_not_spend_quota_and_are_topped_up(self, tmp_path):
+        r = _radarr([], limit=3)
+        calls = []
+
+        def add(movies, *a, **k):
+            calls.append([m.tmdbId for m in movies])
+            bad = [m for m in movies if m.tmdbId in (1, 2)]
+            return [m for m in movies if m not in bad], [], bad, []
+
+        r.api.add_multiple_movies.side_effect = add
+        streams.finish(_pool(r, ("A", [1, 2, 3, 4, 5, 6], [], False)), str(tmp_path), today=TODAY)
+        section = _section(tmp_path / streams.LEDGER_FILE, r)
+        assert sorted(section["tagged"]) == ["3", "4", "5"]
+        assert sorted(section["failed"]) == ["1", "2"]
+        assert section["failed"]["1"] == {"reason": "rejected by Radarr", "first_failed": "2026-12-06", "last_failed": "2026-12-06"}
+        assert len(calls) == 2
+
+    def test_lookup_and_excluded_failures_are_recorded_with_reasons(self, tmp_path):
+        from arrapi import ArrException
+
+        r = _radarr([], limit=2)
+
+        def get(tmdb_id):
+            if tmdb_id == 1:
+                raise ArrException("nope")
+            return SimpleNamespace(tmdbId=tmdb_id, title=f"T{tmdb_id}")
+
+        r.api.get_movie.side_effect = get
+        r.api.add_multiple_movies.side_effect = lambda movies, *a, **k: ([m for m in movies if m.tmdbId != 2], [], [], [2] if any(m.tmdbId == 2 for m in movies) else [])
+        streams.finish(_pool(r, ("A", [1, 2, 3, 4], [], False)), str(tmp_path), today=TODAY)
+        section = _section(tmp_path / streams.LEDGER_FILE, r)
+        assert sorted(section["tagged"]) == ["3", "4"]
+        assert section["failed"]["1"]["reason"].startswith("lookup failed")
+        assert section["failed"]["2"]["reason"] == "on Radarr's exclusion list"
+
+    def test_failures_are_skipped_for_seven_days_then_retried(self, tmp_path):
+        r = _radarr([], limit=1)
+        path = tmp_path / streams.LEDGER_FILE
+        failed = {1: {"reason": "x", "first_failed": "2026-12-01", "last_failed": "2026-12-01"}}
+        path.write_text(_ledger_json(r, failed=failed))
+        streams.finish(_pool(r, ("A", [1, 2], [], False)), str(tmp_path), today=TODAY)
+        assert [m.tmdbId for m in r.api.add_multiple_movies.call_args.args[0]] == [2]  # 5 days: still backing off
+        r2 = _radarr([], limit=1)
+        failed = {1: {"reason": "x", "first_failed": "2026-11-20", "last_failed": "2026-11-29"}}
+        path.write_text(_ledger_json(r2, failed=failed))
+        streams.finish(_pool(r2, ("A", [1, 2], [], False)), str(tmp_path), today=TODAY)
+        assert [m.tmdbId for m in r2.api.add_multiple_movies.call_args.args[0]] == [1]  # 7 days: retried
+        assert "1" not in _section(path, r2)["failed"]
+
+    def test_planner_skips_backoff_ids_without_spending_quota(self):
+        plan = streams.plan_streams([entry("A", [1, 2, 3])], {}, 2, TODAY, skip={1})
+        assert ids(plan) == [2, 3] and plan.backoff == {1}
+
+
+class TestChunking:
+    def test_250_ids_are_edited_in_chunks_of_100_and_all_ledgered(self, tmp_path):
+        r = _radarr([_movie(i) for i in range(1, 251)], limit=480)
+        streams.finish(_pool(r, ("A", range(1, 251), [], False)), str(tmp_path), today=TODAY)
+        sizes = [len(c.args[0]) for c in r.api.edit_multiple_movies.call_args_list]
+        assert sizes == [100, 100, 50]
+        assert len(_section(tmp_path / streams.LEDGER_FILE, r)["tagged"]) == 250
+
+    def test_250_new_movies_are_added_in_chunks_of_100(self, tmp_path):
+        r = _radarr([], limit=480)
+        streams.finish(_pool(r, ("A", range(1, 251), [], False)), str(tmp_path), today=TODAY)
+        assert [len(c.args[0]) for c in r.api.add_multiple_movies.call_args_list] == [100, 100, 50]
+        assert len(_section(tmp_path / streams.LEDGER_FILE, r)["tagged"]) == 250
+
+    def test_250_untags_are_chunked_and_all_removed(self, tmp_path):
+        r = _radarr([_movie(i, tagged=True) for i in range(1, 251)])
+        path = tmp_path / streams.LEDGER_FILE
+        path.write_text(_ledger_json(r, {i: ["Movies/A"] for i in range(1, 251)}))
+        streams.finish(_pool(r, ("A", [], [], False)), str(tmp_path), today=TODAY)
+        assert [len(c.args[0]) for c in r.api.edit_multiple_movies.call_args_list] == [100, 100, 50]
+        assert _section(path, r)["tagged"] == {}
 
     def test_libraries_on_one_radarr_share_the_limit(self, tmp_path):
         r1 = _radarr([], limit=3)
