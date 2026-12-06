@@ -30,6 +30,153 @@ def _module_ast() -> ast.Module:
     return ast.parse(KOMETA_PY.read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("mode", ["added(1d)", "diff", "index(A-F)", "items(tmdb:101)", "items(plex:1)"])
+@pytest.mark.parametrize("scope", [{1}, set()])
+@pytest.mark.parametrize("id_type", ["imdb", "tmdb"])
+def test_scoped_loading_preserves_playlist_members_and_missing_detection(mode, scope, id_type, monkeypatch):
+    import modules.builder as builder_module
+    from modules.library import Library
+    from tests.conftest import FakeLogger
+    from tests.factories import make_builder
+
+    class Movie:
+        def __init__(self, key):
+            self.ratingKey = key
+            self.key = f"/library/metadata/{key}"
+            self.guid = f"plex://movie/{key}"
+            self.title = f"Movie {key}"
+
+    logger = FakeLogger()
+    monkeypatch.setattr(builder_module, "logger", logger)
+    monkeypatch.setattr(builder_module, "Movie", Movie)
+    monkeypatch.setattr(builder_module.util, "item_title", lambda item: item.title)
+    monkeypatch.setitem(Library.map_guids.__globals__, "logger", logger)
+    items = [Movie(1), Movie(2)]
+    config = SimpleNamespace(Cache=None, Convert=SimpleNamespace(get_id=lambda item, library: ("movie", [100 + item.ratingKey], [f"tt{item.ratingKey}"])))
+    library = SimpleNamespace(
+        name="Movies",
+        original_mapping_name="Movies",
+        config=config,
+        has_schedule_scope=True,
+        schedule_mode=mode,
+        scheduled_item_keys=scope,
+        is_music=False,
+        cached_items={},
+        type="Movie",
+        movie_map={},
+        show_map={},
+        imdb_map={},
+        movie_rating_key_map={},
+        show_rating_key_map={},
+        imdb_rating_key_map={},
+        anidb_map={},
+        mal_map={},
+        plex_map_levels=set(),
+        map_plex_ids=MagicMock(),
+        cache_imdb_ratings=MagicMock(),
+        cache_imdb_genres=MagicMock(),
+        get_all=MagicMock(side_effect=lambda **kwargs: items[:1] if kwargs.get("target_keys") else items),
+        _schedule_item_keys=lambda loaded: scope,
+        diff_target_keys=lambda loaded: None,
+        fetch_item=lambda key: items[key - 1],
+        get_collection_name_and_items=lambda *args: ("Playlist", items),
+        is_scheduled_item=lambda item: item.ratingKey in scope,
+    )
+    library.get_cached_items = lambda **kwargs: Library.get_cached_items(library, **kwargs)
+    library.cache_items = lambda **kwargs: Library.cache_items(library, **kwargs)
+    library.map_guids = lambda loaded: Library.map_guids(library, loaded)
+    function = next(node for node in _module_ast().body if isinstance(node, ast.FunctionDef) and node.name == "run_libraries")
+    loading = next(node for node in ast.walk(function) if isinstance(node, ast.If) and ast.unparse(node.test) == "not temp_items")
+    mapping = next(node for node in ast.walk(function) if isinstance(node, ast.If) and ast.unparse(node.test) == "not library.is_music")
+    namespace = {"library": library, "config": config, "logger": logger, "temp_items": None, "schedule_list_key": None, "re": re}
+    exec(compile(ast.Module(body=[loading, mapping], type_ignores=[]), str(KOMETA_PY), "exec"), namespace)
+
+    assert namespace["temp_items"] == [item for item in items if item.ratingKey in scope]
+    assert library.scheduled_item_keys == scope
+    assert library.movie_map == {101: [1], 102: [2]}
+    assert library.imdb_map == {"tt1": [1], "tt2": [2]}
+    if mode == "items(plex:1)":
+        assert library.get_all.call_args_list[0].kwargs == {"ignore_schedule_scope": True, "target_keys": {1}}
+    assert library.get_all.call_args_list[-1].kwargs == {"ignore_schedule_scope": True, "target_keys": None}
+
+    ids = [(f"tt{item.ratingKey}" if id_type == "imdb" else 100 + item.ratingKey, id_type) for item in items]
+    playlist = make_builder(library=library, libraries=[library], playlist=True, parts_collection=False, config=config, limit=0, beginning_count=2, remove_item_map={item.ratingKey: item for item in items})
+    playlist.details["changes_webhooks"] = False
+    playlist.filter_and_save_items(ids)
+    assert playlist.found_items == items
+    assert playlist.missing_movies == []
+    assert playlist.missing_shows == []
+    assert playlist.add_to_collection() == (0, 2)
+    assert playlist.sync_collection() == 0
+
+    collection = make_builder(library=library, libraries=[library], parts_collection=False, config=config)
+    collection.filter_and_save_items(ids)
+    assert collection.found_items == namespace["temp_items"]
+
+
+def test_playlist_reports_skip_native_servers_and_deduplicate_plex():
+    first = SimpleNamespace(PlexServer=SimpleNamespace(machineIdentifier="first", friendlyName="First"), users=[], playlist_report=MagicMock(return_value={"Movies": ["owner"]}))
+    duplicate = SimpleNamespace(server=SimpleNamespace(type_name="plex"), PlexServer=first.PlexServer, playlist_report=MagicMock())
+    second = SimpleNamespace(server=SimpleNamespace(type_name="plex"), PlexServer=SimpleNamespace(machineIdentifier="second", friendlyName="Second"), users=[], playlist_report=MagicMock(return_value={}))
+    native = [SimpleNamespace(server=SimpleNamespace(type_name=kind)) for kind in ("silo", "emby", "jellyfin")]
+    namespace = {"config": SimpleNamespace(libraries=[native[0], first, native[1], duplicate, native[2], second]), "ran": [], "logger": MagicMock()}
+    function = next(node for node in _module_ast().body if isinstance(node, ast.FunctionDef) and node.name == "run_config")
+    report_block = next(node for node in ast.walk(function) if isinstance(node, ast.If) and ast.unparse(node.test) == "config.general['playlist_report']")
+    exec(compile(ast.Module(body=report_block.body, type_ignores=[]), str(KOMETA_PY), "exec"), namespace)
+    first.playlist_report.assert_called_once_with()
+    duplicate.playlist_report.assert_not_called()
+    second.playlist_report.assert_called_once_with()
+    assert namespace["ran"] == ["first", "second"]
+
+
+def _with_fork_gather(builder):
+    """Fork: run_collection's builder loop delegates to CollectionBuilder.gather_and_save_items (drip blockers,
+    custom-sort ids). Bind the real method to the stub so upstream's assertions test the fork's code path."""
+    from modules.builder import CollectionBuilder
+
+    builder.budget_blockers = []
+    builder.custom_sort = None
+    builder.gathered_ids = []
+    builder.add_budget_blocker = lambda reason: CollectionBuilder.add_budget_blocker(builder, reason)
+    builder.gather_and_save_items = lambda method, value, pending=None: CollectionBuilder.gather_and_save_items(builder, method, value, pending=pending)
+    return builder
+
+
+@pytest.mark.parametrize("ignore_blank_results", [False, True])
+@pytest.mark.parametrize("prefetched", [False, True])
+def test_failed_builder_aborts_existing_collection_before_sync(ignore_blank_results, prefetched):
+    from modules import util
+
+    builder = _with_fork_gather(SimpleNamespace(builders=[("letterboxd_list", {})], obj=object(), ignore_blank_results=ignore_blank_results, gather_ids=MagicMock(side_effect=util.Failed("IP or VPN Blocked")), filter_and_save_items=MagicMock()))
+    pending = MagicMock()
+    pending.result.side_effect = util.Failed("IP or VPN Blocked")
+    namespace = {"builder": builder, "prefetched": [pending if prefetched else None], "logger": MagicMock(), "list_export_ready": True}
+    for name in ["Failed", "BuilderValidationError", "OverlayError", "MappingConvertError", "ServiceError"]:
+        namespace[name] = getattr(util, name)
+    loop = next(node for node in ast.walk(_module_ast()) if isinstance(node, ast.For) and ast.unparse(node.iter) == "enumerate(builder.builders)")
+
+    with pytest.raises(util.Failed, match="IP or VPN Blocked"):
+        exec(compile(ast.Module(body=[loop], type_ignores=[]), str(KOMETA_PY), "exec"), namespace)
+
+    builder.filter_and_save_items.assert_not_called()
+    assert namespace["list_export_ready"] is False
+
+
+def test_successful_empty_builder_result_still_reaches_filtering():
+    from modules import util
+
+    builder = _with_fork_gather(SimpleNamespace(builders=[("letterboxd_list", {})], obj=object(), ignore_blank_results=False, gather_ids=MagicMock(return_value=[]), filter_and_save_items=MagicMock()))
+    namespace = {"builder": builder, "prefetched": [None], "logger": MagicMock(), "list_export_ready": True}
+    for name in ["Failed", "BuilderValidationError", "OverlayError", "MappingConvertError", "ServiceError"]:
+        namespace[name] = getattr(util, name)
+    loop = next(node for node in ast.walk(_module_ast()) if isinstance(node, ast.For) and ast.unparse(node.iter) == "enumerate(builder.builders)")
+
+    exec(compile(ast.Module(body=[loop], type_ignores=[]), str(KOMETA_PY), "exec"), namespace)
+
+    builder.filter_and_save_items.assert_called_once_with([])
+    assert namespace["list_export_ready"] is True
+
+
 def _process_pool_context(multiprocessing):
     """Load the context-selection helper without importing kometa.py."""
     for node in _module_ast().body:
@@ -387,7 +534,8 @@ def test_high_volume_normalizations_do_not_overlap() -> None:
 
 def test_additional_item_messages_are_consolidated() -> None:
     cases = [
-        (["No AniDB ID for Guid: plex://movie/1", "No AniDB ID for Guid: plex://movie/2"], "No AniDB ID for Guid"),
+        (["No AniDB ID for: Movie One", "No AniDB ID for: Movie Two"], "No AniDB ID found"),
+        (["No AniDB ID for Guid: plex://movie/1", "No AniDB ID for Guid: plex://movie/2"], "No AniDB ID found"),
         (["No Poster found to restore for Movie One", "No Poster found to restore for Movie Two"], "No Poster found to restore"),
         (["Plex Warning: Show One has no Season 1 Episode 1", "Plex Warning: Show Two has no Season 1 Episode 1 "], "Plex Warning: No Season 1 Episode 1 found"),
         (
@@ -563,3 +711,30 @@ def test_alternate_tmdb_lookup_summaries_keep_types_separate(severity):
 )
 def test_alternate_tmdb_rule_preserves_other_lookup_failures(message):
     assert normalize_summary_message(message) == message
+
+
+def _kometa_tree():
+    return ast.parse((Path(__file__).resolve().parent.parent / "kometa.py").read_text(encoding="utf-8"))
+
+
+def test_only_a_full_run_reconciles_exhaustive_tags() -> None:
+    """#5634 S9c: orphan cleanup must never run at the end of a scoped run, whose owned-tag picture is partial. Always-reconcile must fail here."""
+    from types import SimpleNamespace
+
+    tree = _kometa_tree()
+    func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "is_full_run")
+    keys = ("collections-only", "overlays-only", "metadata-only", "operations-only", "run-items", "tests", "no-missing")
+    namespace = {"run_args": {k: False for k in keys}}
+    exec(compile(ast.Module([func], []), "kometa.py", "exec"), namespace)  # noqa: S102 - a pure function from our own source
+    full = SimpleNamespace(requested_files=[])
+    assert namespace["is_full_run"](full) is True
+    for key in keys:
+        namespace["run_args"][key] = True
+        assert namespace["is_full_run"](full) is False, key
+        namespace["run_args"][key] = False
+    assert namespace["is_full_run"](SimpleNamespace(requested_files=["x.yml"])) is False
+
+    run_config = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_config")
+    guarded = [n for n in ast.walk(run_config) if isinstance(n, ast.If) and isinstance(n.test, ast.Call) and getattr(n.test.func, "id", "") == "is_full_run" and any("reconcile" in ast.dump(c) for c in n.body)]
+    calls = [n for n in ast.walk(run_config) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "reconcile"]
+    assert len(calls) == 1 and len(guarded) == 1

@@ -1,6 +1,8 @@
-## Poster Styles
+## Poster styles
 
 This Default can use the `style` Template Variable to easily change the posters styles.
+
+Kometa generates these posters locally from the People-Images repositories and keeps them in its [People Poster cache](../../config/people_posters.md). Use `style: original` for the plain photograph.
 
 === "Black & White Style (Default)"
 

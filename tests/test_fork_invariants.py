@@ -30,6 +30,21 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MUST_BE_PRESENT = [
     (
         "kometa.py",
+        "record_live_collection(config, library, metadata, live_ran[0], mapping_name",
+        "every collection run writes the live membership record that the live import path reads (#5634)",
+    ),
+    (
+        "modules/builder.py",
+        "self.sort_completed = not move_failed",
+        "the live record stores a custom order only when the sort step finished (#5634)",
+    ),
+    (
+        "modules/live_record.py",
+        "def find_waiting(",
+        "the import trigger asks the live record which collections wait on an id (#5634)",
+    ),
+    (
+        "kometa.py",
         '"run-items"',
         "--run-items scopes operations to specific rating keys; the import trigger depends on it",
     ),
@@ -41,7 +56,12 @@ MUST_BE_PRESENT = [
     (
         "kometa.py",
         "run_lock_path",
-        "one Kometa run at a time per config dir; item runs step aside for a sweep",
+        "one Kometa run at a time per config dir; item runs wait for a sweep, never run beside it",
+    ),
+    (
+        "modules/arrivals.py",
+        "live_record.queue_arrival(",
+        "every arrival lands in the outbox the trigger publishes as kometa.item.arrived",
     ),
     (
         "modules/logs.py",
@@ -75,7 +95,7 @@ MUST_BE_PRESENT = [
     ),
     (
         "modules/library.py",
-        "if not self.config.run_items:",
+        "if not util.item_run_keys(self.config):",
         "a per-item run must not parse every collection file (63s of startup)",
     ),
     (
@@ -87,6 +107,36 @@ MUST_BE_PRESENT = [
         "modules/operations.py",
         "def _skip_show_level_image",
         "season/episode images honour ignore_locked; without it they never converge",
+    ),
+    (
+        "modules/operations.py",
+        "elif _skip_show_level_image(options, child, image, source, url,",
+        "the season/episode image skip must be wired into upstream's update_child_image for Plex, not just defined",
+    ),
+    (
+        "modules/util.py",
+        "def item_run_keys(config):",
+        "the one reader of --run-items; it treats anything but a list as a normal run",
+    ),
+    (
+        "modules/library.py",
+        'elif getattr(self, "unused_assets_report", None) and not util.item_run_keys(self.config):',
+        "a --run-items run must not pay for the full collection-name scan behind the unused assets report",
+    ),
+    (
+        "kometa.py",
+        "if config.Cache and target_keys is None and not util.item_run_keys(config):",
+        "a --run-items run must not move the diff-mode watermark or overwrite the library schedule cache",
+    ),
+    (
+        "modules/builder.py",
+        'if has_initial and self.seerr_details["add_missing"]:',
+        "seerr_add_missing would bypass the add_missing drip budget, so the combination is a config error",
+    ),
+    (
+        "modules/operations.py",
+        "run_items = util.item_run_keys(self.config)",
+        "every --run-items guard in run_operations reads this local",
     ),
     (
         "modules/operations.py",

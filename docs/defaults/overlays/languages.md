@@ -5,7 +5,7 @@ hide:
 {%
     include-markdown "./../../templates/defaults/base/overlays/header.md"
     replace='{
-        "OVERLAY_NAME": "Audio/Subtitle Language Flag", 
+        "OVERLAY_NAME": "Audio/Subtitle Language Flag",
         "CODE_NAME": "languages",
         "OVERLAY_LEVEL": "Movie, Show, Season, Episode",
         "DESCRIPTION": "an overlay of a flag and [ISO 639-1 Code](https://en.wikipedia.org/wiki/List_of_ISO_639-1_codes) based on the 
@@ -96,27 +96,31 @@ audio/subtitle languages available on each item within your library"
 | Irish             | `ga`  | `18`  | `ie` |  :fontawesome-solid-circle-xmark:{ .red }  |
 | Aymara            | `ay`  | `19`  | `bo` |  :fontawesome-solid-circle-xmark:{ .red }  |
 | Lao               | `lo`  | `9`   | `la` |  :fontawesome-solid-circle-xmark:{ .red }  |
+| Sinhala           | `si`  | `21`  | `lk` |  :fontawesome-solid-circle-xmark:{ .red }  |
+| Armenian          | `hy`  | `22`  | `am` |  :fontawesome-solid-circle-xmark:{ .red }  | 
+| Southern Soho     | `st`  | `23`  | `ls` |  :fontawesome-solid-circle-xmark:{ .red }  | 
+| Dzongkha          | `dz`  | `24`  | `bt` |  :fontawesome-solid-circle-xmark:{ .red }  |
 
 ===  "Round Style (Default)"
 
     Below is a screenshot of the default Round (`round`) style which can be set via the `style` Template Variable.
-    
+
     ![round style](../../assets/images/defaults/overlays/languages.png)
 
 ===  "Square Style"
 
     Below is a screenshot of the alternative Square (`square`) style which can be set via the `style` Template Variable.
-    
+
     ![square style](../../assets/images/defaults/overlays/languages2.png)
 
 ===  "Half Style"
 
     Below is a screenshot of the alternative Half (`half`) style which can be set via the `style` Template Variable.
-    
+
     ![half style](../../assets/images/defaults/overlays/languages3.png)
 
 {% 
-    include-markdown "./../../templates/defaults/base/mid.md" 
+    include-markdown "./../../templates/defaults/base/mid.md"
     replace='{"CODE_NAME": "languages", "collection_files": "overlay_files", "collections:": "overlays:"}' 
     include-tags='all|movie|show|episode|season' 
 %}
@@ -129,11 +133,12 @@ audio/subtitle languages available on each item within your library"
               languages: #(1)!
                 - en
                 - ja
+                - 'no'
               use_subtitles: true #(2)!
               style: square #(3)!
     ```
-    
-    1.  Overrides which languages the overlay will apply for
+
+    1.  Overrides which languages the overlay will apply for. Use quotes for Norwegian to prevent YAML interpreting no as a Boolean false
     2.  Display flags based on subtitle languages rather than audio languages
     3.  Sets the flag images to have squared corners
 
@@ -160,11 +165,10 @@ audio/subtitle languages available on each item within your library"
         rewrite-relative-urls=false
     %}
 
-    {% include-markdown "./../../templates/variable_list.md" include-tags="sup1" rewrite-relative-urls=false %}
+    {% include-markdown "./../../templates/variable_list.md" include-tags="sup1" rewrite-relative-urls=false replace='{"[`key`](#collection_section)": "`key`"}' %}
 
 {% include-markdown "./../../templates/defaults/base/overlays/shared.md" replace='{"CODE_NAME": "languages"}' %}
 {% include-markdown "./../../templates/defaults/base/values.md" rewrite-relative-urls=false %}
 
-    === "Audio/Subtitle Language Flag Overlays"
-    
-        The Audio/Subtitle Language Flag overlays use the [`plex_search` Builder](../../files/builders/plex/search.md) on either audio or subtitle tracks names.
+
+    The Audio/Subtitle Language Flag overlays use the [`plex_search` Builder](../../files/builders/plex/search.md) on either audio or subtitle tracks names.

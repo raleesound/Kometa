@@ -71,6 +71,7 @@ class Cache:
         self._guid_map_cache = {}
         with self.connection as connection:
             with closing(connection.cursor()) as cursor:
+                cursor.execute("CREATE TABLE IF NOT EXISTS silo_response_cache (scope TEXT NOT NULL, resource TEXT NOT NULL, payload TEXT NOT NULL, saved_at REAL NOT NULL, PRIMARY KEY(scope, resource))")
                 cursor.execute("SELECT count(name) FROM sqlite_master WHERE type='table' AND name='guid_map'")
                 if cursor.fetchone()[0] == 0:
                     logger.info(f"Initializing cache database at {self.cache_path}")
@@ -86,6 +87,7 @@ class Cache:
                     "mdb_data2",
                     "mdb_data3",
                     "mdb_data4",
+                    "mdb_data5",
                     "omdb_data",
                     "omdb_data2",
                     "tvdb_data",
@@ -161,13 +163,14 @@ class Cache:
                     season_num INTEGER,
                     episode_num INTEGER,
                     expiration_date TEXT)""")
-                cursor.execute("""CREATE TABLE IF NOT EXISTS mdb_data5 (
+                cursor.execute("""CREATE TABLE IF NOT EXISTS mdb_data6 (
                     key INTEGER PRIMARY KEY,
                     key_id TEXT UNIQUE,
                     title TEXT,
                     year INTEGER,
                     released TEXT,
                     released_digital TEXT,
+                    digital_release_checked INTEGER NOT NULL DEFAULT 0,
                     type TEXT,
                     imdbid TEXT,
                     traktid INTEGER,
@@ -187,6 +190,9 @@ class Cache:
                     commonsense TEXT,
                     age_rating TEXT,
                     expiration_date TEXT)""")
+                cursor.execute("PRAGMA table_info(mdb_data6)")
+                if "digital_release_checked" not in [row["name"] for row in cursor.fetchall()]:
+                    cursor.execute("ALTER TABLE mdb_data6 ADD COLUMN digital_release_checked INTEGER NOT NULL DEFAULT 0")
                 cursor.execute("""CREATE TABLE IF NOT EXISTS anidb_data4 (
                     key INTEGER PRIMARY KEY,
                     anidb_id INTEGER UNIQUE,
@@ -293,9 +299,9 @@ class Cache:
                 if "episode_id" not in [row[1] for row in cursor.fetchall()]:
                     cursor.execute("ALTER TABLE tmdb_episode_data2 ADD COLUMN episode_id INTEGER")
                 cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS tmdb_episode_data2_episode_id_language ON tmdb_episode_data2(episode_id, language) WHERE episode_id IS NOT NULL")
-                cursor.execute("""CREATE TABLE IF NOT EXISTS tvdb_data5 (
+                cursor.execute("""CREATE TABLE IF NOT EXISTS tvdb_data6 (
                     key INTEGER PRIMARY KEY,
-                    tvdb_id INTEGER UNIQUE,
+                    tvdb_id INTEGER,
                     type TEXT,
                     title TEXT,
                     status TEXT,
@@ -306,7 +312,15 @@ class Cache:
                     icon_url TEXT,
                     release_date TEXT,
                     genres TEXT,
-                    expiration_date TEXT)""")
+                    expiration_date TEXT,
+                    UNIQUE(tvdb_id, type))""")
+                cursor.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tvdb_data5'")
+                if cursor.fetchone():
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO tvdb_data6 (tvdb_id, type, title, status, summary, poster_url, background_url, logo_url, icon_url, release_date, genres, expiration_date) "
+                        "SELECT tvdb_id, type, title, status, summary, poster_url, background_url, logo_url, icon_url, release_date, genres, expiration_date FROM tvdb_data5"
+                    )
+                    cursor.execute("DROP TABLE tvdb_data5")
                 cursor.execute("""CREATE TABLE IF NOT EXISTS tvdb_map (
                     key INTEGER PRIMARY KEY,
                     tvdb_url TEXT UNIQUE,
@@ -422,6 +436,19 @@ class Cache:
                         people_data TEXT,
                         expiration_date TEXT,
                         UNIQUE(item_id, people_type))""")
+                cursor.execute("""CREATE TABLE IF NOT EXISTS people_posters (
+                    key TEXT PRIMARY KEY,
+                    style TEXT,
+                    name TEXT,
+                    path TEXT,
+                    source_sha TEXT,
+                    renderer_fp TEXT,
+                    created TEXT,
+                    last_used TEXT)""")
+                cursor.execute("""CREATE TABLE IF NOT EXISTS people_poster_trees (
+                    repo TEXT PRIMARY KEY,
+                    etag TEXT,
+                    fetched TEXT)""")
                 cursor.execute("SELECT count(name) FROM sqlite_master WHERE type='table' AND name='image_map'")
                 if cursor.fetchone()[0] > 0:
                     cursor.execute("SELECT DISTINCT library FROM image_map")
@@ -616,7 +643,12 @@ class Cache:
         # Invalidate any memoized _query_map reads this write could have made stale, in either lookup direction.
         table_cache = self._map_cache.get(map_name)
         if table_cache:
-            for key in [k for k in table_cache if k[2] in (val1, val2)]:
+            for key, row in list(table_cache.items()):
+                source_lookup = key[0] == val1_name and str(key[2]) == str(val1)
+                destination_lookup = key[0] == val2_name and str(key[2]) == str(val2)
+                overwritten_row = row is not None and str(row[val1_name]) == str(val1)
+                if not (source_lookup or destination_lookup or overwritten_row):
+                    continue
                 del table_cache[key]
 
     def query_omdb(self, imdb_id, expiration):
@@ -686,7 +718,7 @@ class Cache:
         expired = None
         with self.connection as connection:
             with closing(connection.cursor()) as cursor:
-                cursor.execute("SELECT * FROM mdb_data5 WHERE key_id = ?", (key_id,))
+                cursor.execute("SELECT * FROM mdb_data6 WHERE key_id = ?", (key_id,))
                 row = cursor.fetchone()
                 if row:
                     if not _ratings_valid(
@@ -706,12 +738,13 @@ class Cache:
                         ],
                         cached=True,
                     ):
-                        cursor.execute("DELETE FROM mdb_data5 WHERE key_id = ?", (key_id,))
+                        cursor.execute("DELETE FROM mdb_data6 WHERE key_id = ?", (key_id,))
                         return {}, None
                     mdb_dict["title"] = row["title"] if row["title"] else None
                     mdb_dict["year"] = row["year"] if row["year"] else None
                     mdb_dict["released"] = row["released"] if row["released"] else None
                     mdb_dict["released_digital"] = row["released_digital"] if row["released_digital"] else None
+                    mdb_dict["digital_release_checked"] = bool(row["digital_release_checked"] or row["released_digital"])
                     mdb_dict["type"] = row["type"] if row["type"] else None
                     mdb_dict["imdbid"] = row["imdbid"] if row["imdbid"] else None
                     mdb_dict["traktid"] = row["traktid"] if row["traktid"] else None
@@ -730,7 +763,7 @@ class Cache:
                         {"source": "tomatoesaudience", "value": row["tomatoesaudience_rating"] if row["tomatoesaudience_rating"] else None},
                         {"source": "tmdb", "value": row["tmdb_rating"] if row["tmdb_rating"] else None},
                         {"source": "letterboxd", "value": row["letterboxd_rating"] if row["letterboxd_rating"] else None},
-                        {"source": "myanimelist_rating", "value": row["myanimelist_rating"] if row["myanimelist_rating"] else None},
+                        {"source": "myanimelist", "value": row["myanimelist_rating"] if row["myanimelist_rating"] else None},
                     ]
                     datetime_object = datetime.strptime(row["expiration_date"], "%Y-%m-%d")
                     time_between_insertion = datetime.now() - datetime_object
@@ -759,9 +792,9 @@ class Cache:
         expiration_date = datetime.now() if expired is True else (datetime.now() - timedelta(days=random.randint(1, expiration)))
         with self.connection as connection:
             with closing(connection.cursor()) as cursor:
-                cursor.execute("INSERT OR IGNORE INTO mdb_data5(key_id) VALUES(?)", (key_id,))
+                cursor.execute("INSERT OR IGNORE INTO mdb_data6(key_id) VALUES(?)", (key_id,))
                 update_sql = (
-                    "UPDATE mdb_data5 SET title = ?, year = ?, released = ?, released_digital = ?, type = ?, imdbid = ?, traktid = ?, "
+                    "UPDATE mdb_data6 SET title = ?, year = ?, released = ?, released_digital = ?, digital_release_checked = ?, type = ?, imdbid = ?, traktid = ?, "
                     "tmdbid = ?, score = ?, average = ?, imdb_rating = ?, metacritic_rating = ?, metacriticuser_rating = ?, "
                     "trakt_rating = ?, tomatoes_rating = ?, tomatoesaudience_rating = ?, tmdb_rating = ?, "
                     "letterboxd_rating = ?, myanimelist_rating = ?, certification = ?, commonsense = ?, age_rating = ?, expiration_date = ? WHERE key_id = ?"
@@ -773,6 +806,7 @@ class Cache:
                         mdb.year,
                         mdb.released.strftime("%Y-%m-%d") if mdb.released else None,
                         mdb.released_digital.strftime("%Y-%m-%d") if mdb.released_digital else None,
+                        bool(getattr(mdb, "digital_release_checked", False)),
                         mdb.type,
                         mdb.imdbid,
                         mdb.traktid,
@@ -1117,6 +1151,16 @@ class Cache:
         expiration_date = datetime.now() if expired is True else (datetime.now() - timedelta(days=random.randint(1, expiration)))
         with self.connection as connection:
             with closing(connection.cursor()) as cursor:
+                # TMDb can move an episode to different coordinates after it was cached.
+                cursor.execute(
+                    "DELETE FROM tmdb_episode_data2 WHERE episode_id = ? AND language = ? AND NOT (tmdb_id = ? AND season_number = ? AND episode_number = ?)",
+                    (obj.episode_id, language, obj.tmdb_id, obj.season_number, obj.episode_number),
+                )
+                # Do not retain external IDs belonging to a different episode at the new position.
+                cursor.execute(
+                    "DELETE FROM tmdb_episode_data2 WHERE tmdb_id = ? AND season_number = ? AND episode_number = ? AND language = ? AND episode_id != ?",
+                    (obj.tmdb_id, obj.season_number, obj.episode_number, language, obj.episode_id),
+                )
                 cursor.execute("INSERT OR IGNORE INTO tmdb_episode_data2(tmdb_id, season_number, episode_number, language) VALUES(?, ?, ?, ?)", (obj.tmdb_id, obj.season_number, obj.episode_number, language))
                 update_sql = (
                     "UPDATE tmdb_episode_data2 SET episode_id = ?, title = ?, air_date = ?, overview = ?, still_url = ?, "
@@ -1148,7 +1192,7 @@ class Cache:
         expired = None
         with self.connection as connection:
             with closing(connection.cursor()) as cursor:
-                cursor.execute("SELECT * FROM tvdb_data5 WHERE tvdb_id = ? and type = ?", (tvdb_id, "movie" if is_movie else "show"))
+                cursor.execute("SELECT * FROM tvdb_data6 WHERE tvdb_id = ? and type = ?", (tvdb_id, "movie" if is_movie else "show"))
                 row = cursor.fetchone()
                 if row:
                     tvdb_dict["tvdb_id"] = int(row["tvdb_id"]) if row["tvdb_id"] else 0
@@ -1171,8 +1215,8 @@ class Cache:
         expiration_date = datetime.now() if expired is True else (datetime.now() - timedelta(days=random.randint(1, expiration)))
         with self.connection as connection:
             with closing(connection.cursor()) as cursor:
-                cursor.execute("INSERT OR IGNORE INTO tvdb_data5(tvdb_id, type) VALUES(?, ?)", (obj.tvdb_id, "movie" if obj.is_movie else "show"))
-                update_sql = "UPDATE tvdb_data5 SET title = ?, status = ?, summary = ?, poster_url = ?, background_url = ?, logo_url = ?, icon_url = ?, " "release_date = ?, genres = ?, expiration_date = ? WHERE tvdb_id = ? AND type = ?"
+                cursor.execute("INSERT OR IGNORE INTO tvdb_data6(tvdb_id, type) VALUES(?, ?)", (obj.tvdb_id, "movie" if obj.is_movie else "show"))
+                update_sql = "UPDATE tvdb_data6 SET title = ?, status = ?, summary = ?, poster_url = ?, background_url = ?, logo_url = ?, icon_url = ?, " "release_date = ?, genres = ?, expiration_date = ? WHERE tvdb_id = ? AND type = ?"
                 tvdb_date = f"{str(obj.release_date.year).zfill(4)}-{str(obj.release_date.month).zfill(2)}-{str(obj.release_date.day).zfill(2)}" if obj.release_date else None
                 cursor.execute(
                     update_sql, (obj.title, obj.status, obj.summary, obj.poster_url, obj.background_url, obj.logo_url, obj.icon_url, tvdb_date, "|".join(obj.genres), expiration_date.strftime("%Y-%m-%d"), obj.tvdb_id, "movie" if obj.is_movie else "show")
@@ -1307,6 +1351,53 @@ class Cache:
             with closing(connection.cursor()) as cursor:
                 cursor.execute(f"INSERT OR IGNORE INTO {table_name}(rating_key) VALUES(?)", (rating_key,))
                 cursor.execute(f"UPDATE {table_name} SET location = ?, compare = ?, overlay = ? WHERE rating_key = ?", (location, compare, overlay, rating_key))  # nosec B608 - identifiers validated by sql_identifier()
+
+    def query_people_poster(self, key):
+        with self.connection as connection:
+            with closing(connection.cursor()) as cursor:
+                cursor.execute("SELECT * FROM people_posters WHERE key = ?", (key,))
+                row = cursor.fetchone()
+                return dict(row) if row else None
+
+    def update_people_poster(self, key, style, name, path, source_sha, renderer_fp):
+        now = datetime.now().isoformat(timespec="seconds")
+        with self.connection as connection:
+            with closing(connection.cursor()) as cursor:
+                cursor.execute("INSERT OR IGNORE INTO people_posters(key, created) VALUES(?, ?)", (key, now))
+                cursor.execute(
+                    "UPDATE people_posters SET style = ?, name = ?, path = ?, source_sha = ?, renderer_fp = ?, last_used = ? WHERE key = ?",
+                    (style, name, path, source_sha, renderer_fp, now, key),
+                )
+
+    def touch_people_poster(self, key):
+        with self.connection as connection:
+            with closing(connection.cursor()) as cursor:
+                cursor.execute("UPDATE people_posters SET last_used = ? WHERE key = ?", (datetime.now().isoformat(timespec="seconds"), key))
+
+    def query_unused_people_posters(self, days):
+        cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+        with self.connection as connection:
+            with closing(connection.cursor()) as cursor:
+                cursor.execute("SELECT key, path FROM people_posters WHERE last_used < ?", (cutoff,))
+                return [(row["key"], row["path"]) for row in cursor.fetchall()]
+
+    def delete_people_posters(self, keys):
+        with self.connection as connection:
+            with closing(connection.cursor()) as cursor:
+                cursor.executemany("DELETE FROM people_posters WHERE key = ?", [(k,) for k in keys])
+
+    def query_people_poster_tree(self, repo):
+        with self.connection as connection:
+            with closing(connection.cursor()) as cursor:
+                cursor.execute("SELECT etag FROM people_poster_trees WHERE repo = ?", (repo,))
+                row = cursor.fetchone()
+                return row["etag"] if row else None
+
+    def update_people_poster_tree(self, repo, etag):
+        with self.connection as connection:
+            with closing(connection.cursor()) as cursor:
+                cursor.execute("INSERT OR IGNORE INTO people_poster_trees(repo) VALUES(?)", (repo,))
+                cursor.execute("UPDATE people_poster_trees SET etag = ?, fetched = ? WHERE repo = ?", (etag, datetime.now().isoformat(timespec="seconds"), repo))
 
     def query_overlay_poster(self, rating_key, table_name):
         table_name = sql_identifier(table_name)
@@ -1834,3 +1925,72 @@ class Cache:
             with closing(connection.cursor()) as cursor:
                 cursor.execute("INSERT OR IGNORE INTO plex_people_cache(item_id, people_type) VALUES(?, ?)", (item_id, people_type))
                 cursor.execute("UPDATE plex_people_cache SET people_data = ?, expiration_date = ? WHERE item_id = ? AND people_type = ?", (json.dumps(people_list), expiration_date.strftime("%Y-%m-%d"), item_id, people_type))
+
+    def query_silo_response(self, scope, resource):
+        with self.connection as connection:
+            row = connection.execute("SELECT payload, saved_at FROM silo_response_cache WHERE scope = ? AND resource = ?", (scope, resource)).fetchone()
+        if row is None or datetime.now().timestamp() - row["saved_at"] > self.expiration * 86400:
+            return None
+        try:
+            return json.loads(row["payload"])
+        except (ValueError, TypeError):
+            return None
+
+    def update_silo_response(self, scope, resource, payload):
+        with self.connection as connection:
+            connection.execute("INSERT OR REPLACE INTO silo_response_cache(scope, resource, payload, saved_at) VALUES (?, ?, ?, ?)", (scope, resource, json.dumps(payload), datetime.now().timestamp()))
+
+    def invalidate_silo_responses(self, scope):
+        with self.connection as connection:
+            connection.execute("DELETE FROM silo_response_cache WHERE scope = ?", (scope,))
+
+    # Shared native-server response storage; retain the existing table and Silo API.
+    query_native_response = query_silo_response
+    update_native_response = update_silo_response
+    invalidate_native_responses = invalidate_silo_responses
+
+    def patch_native_item(self, scope, item_id, fields):
+        self.patch_native_items(scope, {str(item_id): fields})
+
+    def patch_native_items(self, scope, updates):
+        """Patch a batch in one pass over each saved catalog, retaining expiry."""
+        updates = {str(key): value for key, value in updates.items()}
+        if not updates:
+            return
+        placeholders = ",".join("?" for _ in updates)
+        item_types = {fields.get("Type") for fields in updates.values()}
+        catalog_params = []
+        if item_types <= {"Movie", "Series", "Season", "Episode"}:
+            catalog_where = " OR ".join("resource = ? OR resource LIKE ?" for _ in item_types)
+            for item_type in sorted(item_types):
+                catalog_params.extend((f"catalog:{item_type}", f"catalog:{item_type}:%"))
+        else:
+            catalog_where = "resource LIKE 'catalog:%'"
+        children_where = " OR resource LIKE 'episodes:%'" if None in item_types or "Episode" in item_types else ""
+        with self.connection as connection:
+            rows = connection.execute(
+                f"SELECT resource, payload FROM silo_response_cache WHERE scope = ? AND (resource IN ({placeholders}) OR {catalog_where}{children_where})",
+                (scope, *(f"item:{key}" for key in updates), *catalog_params),
+            ).fetchall()
+            for row in rows:
+                try:
+                    payload = json.loads(row["payload"])
+                except (ValueError, TypeError):
+                    continue
+                records = payload if isinstance(payload, list) else payload.get("Items", [payload]) if isinstance(payload, dict) else []
+                changed = False
+                for record in records:
+                    fields = updates.get(str(record.get("Id"))) if isinstance(record, dict) else None
+                    if fields is not None:
+                        for key, value in fields.items():
+                            record[key] = {**(record.get(key) or {}), **value} if key == "UserData" and isinstance(value, dict) else value
+                        changed = True
+                if changed:
+                    connection.execute("UPDATE silo_response_cache SET payload = ? WHERE scope = ? AND resource = ?", (json.dumps(payload), scope, row["resource"]))
+
+    def delete_native_response(self, scope, resource, descendants=False):
+        with self.connection as connection:
+            if descendants:
+                connection.execute("DELETE FROM silo_response_cache WHERE scope = ? AND (resource = ? OR substr(resource, 1, length(?) + 1) = ? || ':')", (scope, resource, resource, resource))
+            else:
+                connection.execute("DELETE FROM silo_response_cache WHERE scope = ? AND resource = ?", (scope, resource))

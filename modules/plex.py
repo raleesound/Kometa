@@ -20,9 +20,10 @@ from tenacity import retry, retry_if_exception, retry_if_exception_type, retry_i
 
 from modules import builder, timings, util
 from modules.library import Library
+from modules.media_server import Capability, PlexMediaServer
 from modules.poster import ImageData
 from modules.request import parse_qs, quote_plus, urlparse
-from modules.util import Failed, LimitReached, MappingConvertError, OverlayError, PlexImageUploadError, ServiceError
+from modules.util import Failed, LimitReached, MappingConvertError, OverlayError, PlexImageUploadError, ServiceError, filter_items
 
 logger = util.logger
 
@@ -409,13 +410,9 @@ method_alias = {
     "anilist_season": "anilist_search",
     "mal_producer": "mal_studio",
     "mal_licensor": "mal_studio",
-    "trakt_recommended": "trakt_recommended_weekly",
-    "trakt_watched": "trakt_watched_weekly",
-    "trakt_collected": "trakt_collected_weekly",
     "collection_changes_webhooks": "changes_webhooks",
     "radarr_add": "radarr_add_missing",
     "sonarr_add": "sonarr_add_missing",
-    "trakt_recommended_personal": "trakt_recommendations",
     "collection_level": "builder_level",
     "overlay_level": "builder_level",
 }
@@ -967,21 +964,26 @@ class TracedPlexServer(PlexServer):
 
 class Plex(Library):
     def __init__(self, config, params):
+        if isinstance(params, dict) and params.get("server") is None and isinstance(params.get("plex"), dict):
+            params["server"] = PlexMediaServer.from_config(params["plex"])
         super().__init__(config, params)
+        server = self.server
+        if not isinstance(server, PlexMediaServer):
+            raise Failed("Plex Error: Library is not connected to a Plex server")
         self.plex = params["plex"]
-        self.url = self.plex["url"]
+        self.url = server.url
         self.clean_bundles = params["plex"]["clean_bundles"]
         self.empty_trash = params["plex"]["empty_trash"]
         self.optimize = params["plex"]["optimize"]
         self.session = self.config.Requests.session
-        if self.plex["verify_ssl"] is False and self.config.Requests.global_ssl is True:
+        if server.verify_ssl is False and self.config.Requests.global_ssl is True:
             logger.debug("Overriding verify_ssl to False for Plex connection")
-            self.session = self.config.Requests.create_session(verify_ssl=False)
-        if self.plex["verify_ssl"] is True and self.config.Requests.global_ssl is False:
+            self.session = self.config.Requests.create_session(verify_ssl=False, url=self.url)
+        if server.verify_ssl is True and self.config.Requests.global_ssl is False:
             logger.debug("Overriding verify_ssl to True for Plex connection")
             self.session = self.config.Requests.create_session()
-        self.token = self.plex["token"]
-        self.timeout = self.plex["timeout"]
+        self.token = server.token
+        self.timeout = server.timeout
         logger.secret(self.url)
         logger.secret(self.token)
         try:
@@ -995,10 +997,10 @@ class Plex(Library):
             try:
                 db_cache = srv_settings.get("DatabaseCacheSize")
                 logger.info(f"Plex DB cache setting: {db_cache.value} MB")
-                if self.plex["db_cache"] and self.plex["db_cache"] != db_cache.value:
-                    db_cache.set(self.plex["db_cache"])
+                if server.db_cache and server.db_cache != db_cache.value:
+                    db_cache.set(server.db_cache)
                     self.PlexServer.settings.save()
-                    logger.info(f"Plex DB Cache updated to {self.plex['db_cache']} MB")
+                    logger.info(f"Plex DB Cache updated to {server.db_cache} MB")
             except NotFound:
                 logger.info("Plex DB cache setting: Unknown")
             try:
@@ -1129,7 +1131,13 @@ class Plex(Library):
             return self.PlexServer.fetchItem(data)
 
     @PLEX_RETRY
-    def fetchItems(self, uri_args):
+    def fetchItems(self, uri_args, target_keys=None):
+        if target_keys:
+            keys_str = ",".join(str(k) for k in target_keys)
+            key = f"/library/sections/{self.Plex.key}/all{uri_args if uri_args else ''}{'&' if uri_args else '?'}id={keys_str}&includeGuids=1"
+            items = self.Plex.fetchItems(key)
+            return items
+
         return self.Plex.fetchItems(f"/library/sections/{self.Plex.key}/all{'' if uri_args is None else uri_args}")
 
     def get_items_by_rating_key(self, rating_keys):
@@ -1153,14 +1161,27 @@ class Plex(Library):
         logger.info(f"Loaded {len(items)}/{len(rating_keys)} requested item{'' if len(rating_keys) == 1 else 's'} from Library: {self.name}")
         return items
 
-    def get_all(self, builder_level=None, load=False, ignore_schedule_scope=False):
+    def get_all(self, builder_level=None, load=False, ignore_schedule_scope=False, target_keys=None):
         cache_top_level = builder_level in [None, "show", "artist", "movie"]
         if load and cache_top_level:
             self._all_items = []
+
+        if target_keys:
+            logger.info(f"Directly fetching {len(target_keys)} target item(s) from Library: {self.name}")
+
+            keys_str = ",".join(str(k) for k in target_keys)
+            key = f"/library/metadata/{keys_str}?includeGuids=1"
+
+            data = self.Plex._server.query(key)
+            results = self.Plex.findItems(data, initpath=key)
+
+            return filter_items(results, self.Plex, builder_level)
+
         if self._all_items and cache_top_level:
             if not ignore_schedule_scope and getattr(self, "has_schedule_scope", False):
                 return [item for item in self._all_items if item.ratingKey in self.scheduled_item_keys]
             return self._all_items
+
         builder_type = builder_level if builder_level else self.Plex.TYPE
         if not builder_level:
             builder_level = self.type
@@ -1217,6 +1238,8 @@ class Plex(Library):
         return results
 
     def upload_theme(self, item, url=None, filepath=None):
+        self.require(Capability.UPLOAD_THEME_SONG)
+        self.require(Capability.UPLOAD_THEME_VIDEO)
         key = f"/library/metadata/{item.ratingKey}/themes"
         if url:
             self.PlexServer.query(f"{key}?url={quote_plus(url)}", method=self.PlexServer._session.post)
@@ -1226,6 +1249,7 @@ class Plex(Library):
 
     @PLEX_RETRY
     def create_playlist(self, name, items):
+        self.require(Capability.CREATE_PLAYLIST)
         return self.PlexServer.createPlaylist(name, items=items)
 
     @PLEX_RETRY
@@ -1252,6 +1276,7 @@ class Plex(Library):
         return result
 
     def delete_collection(self, obj, notify=True, delete_message=None):
+        self.require(Capability.DELETE_COLLECTION)
         result = self.delete(obj, notify=notify, delete_message=delete_message)
         self.stats["deleted"] += 1
         return result
@@ -1286,6 +1311,7 @@ class Plex(Library):
 
     @PLEX_RETRY
     def item_labels(self, item):
+        self.require(Capability.GET_ITEM_LABELS)
         try:
             return item.labels
         except BadRequest:
@@ -1560,14 +1586,17 @@ class Plex(Library):
 
     @PLEX_RETRY
     def upload_poster(self, item, image, url=False):
+        self.require(Capability.UPLOAD_POSTER)
         self._upload_image_request(item.uploadPoster, upload_context=f"{item.title}: poster ({image})", **{"url" if url else "filepath": image})
 
     @PLEX_RETRY
     def upload_background(self, item, image, url=False):
+        self.require(Capability.UPLOAD_BACKDROP)
         self._upload_image_request(item.uploadArt, upload_context=f"{item.title}: background ({image})", **{"url" if url else "filepath": image})
 
     @PLEX_RETRY
     def upload_logo(self, item, image, url=False):
+        self.require(Capability.UPLOAD_LOGO)
         self._upload_image_request(item.uploadLogo, upload_context=f"{item.title}: logo ({image})", **{"url" if url else "filepath": image})
 
     @PLEX_RETRY
@@ -1967,6 +1996,7 @@ class Plex(Library):
             return None
 
     def create_smart_collection(self, title, smart_type, uri_args, ignore_blank_results):
+        self.require(Capability.NATIVE_SMART_COLLECTIONS)
         existing_collection = self._collection_by_title(title)
         if existing_collection is not None:
             logger.warning(f"Plex Warning: Collection '{title}' already exists; skipping creation")
@@ -1977,6 +2007,7 @@ class Plex(Library):
         self._query(f"/library/collections{utils.joinArgs(args)}", post=True)
 
     def create_smart_playlist(self, title, uri_args):
+        self.require(Capability.CREATE_PLAYLIST)
         if not self.is_music:
             raise Failed("Plex Error: Smart playlists are only supported for Music libraries")
         args = {"type": self.Plex.CONTENT_TYPE, "title": title, "smart": 1, "uri": self._smart_playlist_uri(uri_args)}
@@ -2016,6 +2047,7 @@ class Plex(Library):
         return f"{self.PlexServer._uriRoot()}/library/sections/{self.Plex.key}/all{uri_args}"
 
     def update_smart_collection(self, collection, uri_args):
+        self.require(Capability.UPDATE_SMART_FILTER)
         self.test_smart_filter(uri_args)
         self._query(f"/library/collections/{collection.ratingKey}/items{utils.joinArgs({'uri': self.build_smart_filter(uri_args)})}", put=True)
 
@@ -2260,7 +2292,7 @@ class Plex(Library):
                 ids.extend([(t_id, "tmdb") for t_id in tmdb_id])
         return ids
 
-    def get_rating_keys(self, method, data, is_playlist=False, display=True):
+    def get_rating_keys(self, method, data, is_playlist=False, display=True, target_keys=None):
         items = []
         if method == "plex_rating_key":
             return [(rating_key, "ratingKey") for rating_key in data]
@@ -2270,18 +2302,23 @@ class Plex(Library):
             if getattr(self, "has_schedule_scope", False) and self.is_show and data in ["season", "episode"]:
                 logger.info(f"Processing Plex {data.capitalize()}s from Scheduled Shows")
                 method_name = f"{data}s"
-                for show in self.get_all():
-                    items.extend(self.cached_item_subitems(show, method_name))
+                for item in self.get_all(target_keys=target_keys):
+                    if isinstance(item, Show):
+                        items.extend(self.cached_item_subitems(item, method_name))
+                    elif isinstance(item, Season) and data == "season":
+                        items.append(item)
+                    elif isinstance(item, Episode) and data == "episode":
+                        items.append(item)
             else:
                 logger.info(f"Processing Plex All {data.capitalize()}s")
-                items = self.get_all(builder_level=data)
+                items = self.get_all(builder_level=data, target_keys=target_keys)
         elif method == "plex_watchlist":
             logger.info("Processing Plex Watchlist")
             return self.get_watchlist(sort=data, is_playlist=is_playlist)
         elif method == "plex_pilots":
             logger.info(f"Processing Plex Pilot {data.capitalize()}s")
             items = []
-            for item in self.get_all():
+            for item in self.get_all(target_keys=target_keys):
                 try:
                     items.append(item.episode(season=1, episode=1))
                 except NotFound:
@@ -2290,7 +2327,7 @@ class Plex(Library):
             if display:
                 logger.info(f"Processing {data[1]}")
             logger.trace(data[2])
-            items = self.fetchItems(data[2])
+            items = self.fetchItems(data[2], target_keys=target_keys)
         elif method == "plex_collectionless":
             good_collections = []
             logger.info("Processing Plex Collectionless")
@@ -2321,7 +2358,7 @@ class Plex(Library):
             for col in good_collections:
                 for member in self.get_collection_items(col, False):
                     protected_keys.add(member.ratingKey)  # type: ignore[union-attr]
-            all_items = self.get_all()
+            all_items = self.get_all(target_keys=target_keys)
             for i, item in enumerate(all_items, 1):
                 logger.ghost(f"Processing: {i}/{len(all_items)} {item.title}")
                 if item.ratingKey not in protected_keys:
@@ -2329,8 +2366,11 @@ class Plex(Library):
             logger.info(f"Processed {len(all_items)} {self.type}s")
         else:
             raise Failed(f"Plex Error: Method {method} not supported")
-        if not items:
+        if not items and target_keys is None:
             raise Failed("Plex Error: No Items found in Plex")
+        elif not items:
+            logger.info("No target item matches search criteria")
+            return []
         return [(item.ratingKey, "ratingKey") for item in items]  # type: ignore[union-attr]
 
     def get_collection_items(self, collection, smart_label_collection):
@@ -2440,16 +2480,16 @@ class Plex(Library):
             return "Unlock", "Plex", "Updated"
         else:
             location = "the Assets Directory" if image else ""
-            source = "Assets" if image else {"tmdb": "TMDb", "trakt": "Trakt", "tvdb": "TVDb", "plex": "Plex", "ytmusic": "YouTube Music"}.get(attr, str(attr).title())
+            source = "Assets" if image else {"tmdb": "TMDb", "tvdb": "TVDb", "plex": "Plex", "ytmusic": "YouTube Music"}.get(attr, str(attr).title())
             image_url = False if image else True
             image = image.location if image else None
             if not image:
-                if attr in ["tmdb", "trakt", "tvdb", "ytmusic"] and tmdb:
+                if attr in ["tmdb", "tvdb", "ytmusic"] and tmdb:
                     image = tmdb
-                    source_name = {"tmdb": "TMDb", "trakt": "Trakt", "tvdb": "TVDb", "ytmusic": "YouTube Music"}[attr]
+                    source_name = {"tmdb": "TMDb", "tvdb": "TVDb", "ytmusic": "YouTube Music"}[attr]
                     source = source_name
                     location = f"{source_name} (language: {lang})" if lang and attr == "tmdb" else source_name
-                if not image and attr not in ["tmdb", "trakt", "tvdb", "ytmusic", "lock", "unlock"]:
+                if not image and attr not in ["tmdb", "tvdb", "ytmusic", "lock", "unlock"]:
                     images_method = {"poster": "posters", "background": "arts", "logo": "logos", "square_art": "squareArts"}[image_type]
                     if not hasattr(item, images_method):
                         logger.warning(f"{text} | Plex Image Type Not Supported")
@@ -2548,7 +2588,7 @@ class Plex(Library):
                 updated = True
         return asset_location, folder_name, updated
 
-    def find_and_upload_assets(self, item, current_labels, asset_directory=None):
+    def find_and_upload_assets(self, item, current_labels, asset_directory=None, targeted_update=False):
         item_dir = None
         name = None
         configured_asset_directories = self.asset_directories(item) if asset_directory is None else asset_directory
@@ -2558,7 +2598,7 @@ class Plex(Library):
             upload_poster = None if has_overlay else poster
             if upload_poster or background or logo or square_art:
                 self.upload_images(item, poster=upload_poster, background=background, logo=logo, square_art=square_art)
-            if has_overlay:
+            if has_overlay and poster:
                 logger.info(f"Item: {name} has an Overlay and will be updated when overlays are run")
             elif not poster and not background and not logo and not square_art and self.show_missing_assets:
                 searched_directory = item_dir or "', '".join(os.path.abspath(ad) for ad in configured_asset_directories)
@@ -2566,7 +2606,7 @@ class Plex(Library):
         except Failed as e:
             if self.show_missing_assets:
                 logger.warning(e)
-        if isinstance(item, Show) and ((self.asset_folders and item_dir) or not self.asset_folders):
+        if (isinstance(item, Show) or getattr(item, "type", None) == "show") and ((self.asset_folders and item_dir) or not self.asset_folders) and not targeted_update:
             missing_seasons = ""
             missing_episodes = ""
             found_season = False
@@ -2580,7 +2620,7 @@ class Plex(Library):
                         paths = self.asset_search_paths(season, item_dir, name, asset_directory)
                         missing_seasons += f"\nMissing Season {season.seasonNumber} Poster [{paths}]"
                     if season_poster or season_background or season_logo or season_square_art:
-                        has_season_overlay = "Overlay" in [la.tag for la in self.item_labels(season)]
+                        has_season_overlay = self.item_has_overlay(season)
                         self.upload_images(season, poster=None if has_season_overlay else season_poster, background=season_background, logo=season_logo, square_art=season_square_art)
                 except Failed as e:
                     if self.show_missing_assets:
@@ -2591,7 +2631,7 @@ class Plex(Library):
                             episode_poster, episode_background, episode_logo, episode_square_art, _, _ = self.find_item_assets(episode, item_asset_directory=item_dir, asset_directory=asset_directory, folder_name=name)
                             if episode_poster or episode_background or episode_logo or episode_square_art:
                                 found_episode = True
-                                has_episode_overlay = "Overlay" in [la.tag for la in self.item_labels(episode)]
+                                has_episode_overlay = self.item_has_overlay(episode)
                                 self.upload_images(episode, poster=None if has_episode_overlay else episode_poster, background=episode_background, logo=episode_logo, square_art=episode_square_art)
                             elif self.show_missing_episode_assets:
                                 paths = self.asset_search_paths(episode, item_dir, name, asset_directory)
@@ -2635,10 +2675,10 @@ class Plex(Library):
         if folders_only:
             return ", ".join(directories)
 
-        if isinstance(item, Season):
+        if isinstance(item, Season) or getattr(item, "type", None) == "season":
             file_name = f"Season{item.seasonNumber or 0:02}"
-        elif isinstance(item, Episode):
-            file_name = item.seasonEpisode.upper()
+        elif not isinstance(item, str) and (isinstance(item, Episode) or getattr(item, "type", None) == "episode"):
+            file_name = str(item.seasonEpisode).upper()
         elif isinstance(item, Album):
             file_name = item.title
         else:
@@ -2648,7 +2688,8 @@ class Plex(Library):
         names = ["poster", "cover", "default", "folder", "movie"] if self.asset_folders and file_name == "poster" else [file_name]
         return ", ".join(os.path.join(ad, f"{name}.*") for ad in directories for name in names)
 
-    def find_item_assets(self, item, item_asset_directory=None, asset_directory=None, folder_name=None):
+    def find_item_assets(self, item, item_asset_directory=None, asset_directory=None, folder_name=None, read_only=False):
+        """Resolve an item's asset files; ``read_only`` never creates folders or renames files and reports what a real run would use."""
         poster = None
         background = None
         logo = None
@@ -2657,34 +2698,37 @@ class Plex(Library):
         if asset_directory is None:
             asset_directory = self.asset_directories(item)
 
-        is_top_level = isinstance(item, (Movie, Artist, Show, Collection, Playlist, str))
+        is_top_level = isinstance(item, (Movie, Artist, Show, Collection, Playlist, str)) or getattr(item, "type", None) in ("movie", "show")
         if isinstance(item, Album):
             prefix = f"{item.parentTitle} Album {item.title}'s "
             file_name = item.title
-        elif isinstance(item, Season):
+        elif not isinstance(item, str) and (isinstance(item, Season) or getattr(item, "type", None) == "season"):
             prefix = f"{item.parentTitle} Season {item.seasonNumber}'s "
             file_name = f"Season{'0' if not item.seasonNumber or item.seasonNumber < 10 else ''}{item.seasonNumber}"
-        elif isinstance(item, Episode):
-            prefix = f"{item.grandparentTitle} {item.seasonEpisode.upper()}'s "
-            file_name = item.seasonEpisode.upper()
+        elif not isinstance(item, str) and (isinstance(item, Episode) or getattr(item, "type", None) == "episode"):
+            prefix = f"{item.grandparentTitle} {str(item.seasonEpisode).upper()}'s "
+            file_name = str(item.seasonEpisode).upper()
         else:
             prefix = f"{item if isinstance(item, str) else item.title}'s "
             file_name = "poster"
 
         if not item_asset_directory:
-            if isinstance(item, (Movie, Artist, Album, Show, Episode, Season)):
-                if isinstance(item, (Episode, Season)):
+            if isinstance(item, (Movie, Artist, Album, Show, Episode, Season)) or getattr(item, "type", None) in ("movie", "show", "episode", "season"):
+                if isinstance(item, (Episode, Season)) or getattr(item, "type", None) in ("episode", "season"):
                     starting = getattr(item, "show")()
                 elif isinstance(item, Album):
                     starting = getattr(item, "artist")()
                 else:
                     starting = item
                 if not starting.locations:  # type: ignore[union-attr]
-                    raise Failed(f"Asset Warning: No video filepath found for {item.title}")
-                path_test = str(starting.locations[0])  # type: ignore[union-attr]
-                if not os.path.dirname(path_test):
-                    path_test = path_test.replace("\\", "/")
-                folder_name = os.path.basename(os.path.dirname(path_test) if isinstance(starting, Movie) else path_test)
+                    if isinstance(starting, (Movie, Artist, Show)):
+                        raise Failed(f"Asset Warning: No video filepath found for {item.title}")
+                    folder_name = starting.title
+                else:
+                    path_test = str(starting.locations[0])  # type: ignore[union-attr]
+                    if not os.path.dirname(path_test):
+                        path_test = path_test.replace("\\", "/")
+                    folder_name = os.path.basename(os.path.dirname(path_test) if isinstance(starting, Movie) or getattr(starting, "type", None) == "movie" else path_test)
             elif isinstance(item, (Collection, Playlist)):
                 folder_name = item.title
             else:
@@ -2716,7 +2760,7 @@ class Plex(Library):
                     break
             if not item_asset_directory:
                 if self.asset_folders:
-                    if self.create_asset_folders and asset_directory:
+                    if self.create_asset_folders and asset_directory and not read_only:
                         item_asset_directory = os.path.join(asset_directory[0], folder_name)  # type: ignore[arg-type]
                         os.makedirs(item_asset_directory, exist_ok=True)
                         logger.warning(f"Asset Warning: Asset Directory Not Found and Created: {item_asset_directory}")
@@ -2754,7 +2798,7 @@ class Plex(Library):
                 background = ImageData("asset_directory", os.path.abspath(background_matches[0]), prefix=prefix, image_type="background", is_url=False)
                 break
 
-        if not isinstance(item, (Episode, Season)):
+        if not (isinstance(item, (Episode, Season)) or getattr(item, "type", None) in ("episode", "season")):
             for logo_name in logo_names:
                 logo_matches = get_asset_image_matches(os.path.join(item_asset_directory, f"{logo_name}*.*"), logo_name)
                 if len(logo_matches) > 0:
@@ -2774,12 +2818,14 @@ class Plex(Library):
                         with Image.open(file) as image:
                             _w, _h = image.size
                         if not poster and _h >= _w:
-                            new_path = os.path.join(os.path.dirname(file), f"poster{os.path.splitext(file)[1].lower()}")
-                            os.rename(file, new_path)
+                            new_path = file if read_only else os.path.join(os.path.dirname(file), f"poster{os.path.splitext(file)[1].lower()}")
+                            if not read_only:
+                                os.rename(file, new_path)
                             poster = ImageData("asset_directory", os.path.abspath(new_path), prefix=prefix, is_url=False)
                         elif not background and _w > _h:
-                            new_path = os.path.join(os.path.dirname(file), f"background{os.path.splitext(file)[1].lower()}")
-                            os.rename(file, new_path)
+                            new_path = file if read_only else os.path.join(os.path.dirname(file), f"background{os.path.splitext(file)[1].lower()}")
+                            if not read_only:
+                                os.rename(file, new_path)
                             background = ImageData("asset_directory", os.path.abspath(new_path), prefix=prefix, image_type="background", is_url=False)
                         if poster and background:
                             break
@@ -2812,6 +2858,8 @@ class Plex(Library):
     def prefetch_mdblist(self, items):
         if self.config.MDBList.limit is not False:
             return
+        if logger:
+            logger.info("Fetching MDBList ratings...")
         primary_ids = []
         imdb_ids = []
         imdb_by_primary_id = {}
@@ -2854,6 +2902,46 @@ class Plex(Library):
                 logger.debug(err)
             except Failed as err:
                 logger.error(str(err))
+
+    def prefetch_imdb(self, items, ratings=False, genres=False):
+        """Batch-load IMDb ratings and genres for items outside the library preload.
+
+        ``get_rating`` and ``get_genres`` only read data already cached. Call this
+        before a pass that looks those up per item so the remaining ids share one
+        ``POST /ratings`` or ``POST /genre``.
+        """
+        imdb = getattr(getattr(self, "config", None), "IMDb", None)
+        if imdb is None or not items or not (ratings or genres):
+            return
+        imdb_ids = []
+        seen_ids = set()
+        seen_items = set()
+        for item in items:
+            item_to_id = item.show() if isinstance(item, (Season, Episode)) else item
+            if item_to_id is None:
+                continue
+            rating_key = getattr(item_to_id, "ratingKey", None)
+            if rating_key is not None:
+                if rating_key in seen_items:
+                    continue
+                seen_items.add(rating_key)
+            _, _, imdb_id = self.get_ids(item_to_id)
+            if not imdb_id or imdb_id in seen_ids:
+                continue
+            seen_ids.add(imdb_id)
+            imdb_ids.append(imdb_id)
+        if not imdb_ids:
+            return
+        if ratings:
+            try:
+                imdb.cache_library_ratings(imdb_ids)
+            except Exception as error:
+                logger.error(f"IMDb Error: Failed to cache ratings for {self.name}: {error}")
+        if genres:
+            try:
+                imdb.cache_library_genres(imdb_ids)
+            except Exception as error:
+                logger.error(f"IMDb Error: Failed to cache genres for {self.name}: {error}")
 
     def get_ratings(self, item):
         ratings = {
@@ -2899,10 +2987,29 @@ class Plex(Library):
         return self.config.TMDb.get_episode(show_tmdb_id, item.seasonNumber, item.episodeNumber)
 
     def fetch_overlay_value(self, item, variable_name):
+        # Keep missing provider values local to this library's overlay run.
+        missing = vars(self).setdefault("_overlay_value_misses", set())
+        key = (item.ratingKey, variable_name)
+        if key in missing or (str(variable_name).startswith("mdb") and (item.ratingKey, "mdb") in missing):
+            return None
+        try:
+            value = Plex._fetch_overlay_value(self, item, variable_name)
+        except MappingConvertError:
+            missing.add(key)
+            raise
+        if value is None:
+            missing.add(key)
+        return value
+
+    def _fetch_overlay_value(self, item, variable_name):
         # Shared rating fetch for overlay text and value_filter. Returns a normalized 0-10 float or None.
+        if str(variable_name).startswith(("jellyfin_", "emby_")):
+            raise OverlayError(f"Overlay Error: {variable_name} requires the matching Jellyfin or Emby library")
+        if str(variable_name).startswith("silo_"):
+            raise OverlayError(f"Overlay Error: {variable_name} requires a Silo library")
         # Reads overlay_value_cache first and returns the cached value if warm, only fetching live on a miss/expiry.
         if self.config.Cache:
-            cached_value, expired = self.config.Cache.query_overlay_value_cache(item.ratingKey, variable_name)
+            cached_value, expired = self.config.Cache.query_overlay_value_cache(self.overlay_cache_key(item), variable_name)
             if cached_value is not None and not expired:
                 if util.is_valid_rating(cached_value):
                     return float(cached_value)
@@ -2958,21 +3065,6 @@ class Plex(Library):
                 season=item.seasonNumber if isinstance(item, Episode) else None,
                 episode=item.episodeNumber if isinstance(item, Episode) else None,
             )
-        elif variable_name == "trakt_user_rating":
-            if getattr(self, "_trakt_user_ratings", None) is None:
-                self._trakt_user_ratings = self.config.Trakt.user_ratings(self.is_movie)
-            if not self._trakt_user_ratings:
-                raise Failed
-            _id = tmdb_id if self.is_movie else tvdb_id
-            if _id in self._trakt_user_ratings:
-                found_rating = self._trakt_user_ratings[_id]
-            else:
-                raise OverlayError("Overlay Error: No Trakt user rating found")
-        elif variable_name == "trakt_rating":
-            if self.config.Trakt:
-                found_rating = self.config.Trakt.get_rating(imdb_id, self.is_movie)
-            else:
-                raise OverlayError("Overlay Error: No Trakt rating found")
         elif variable_name == "serializd_rating":
             if not self.config.Serializd:
                 raise OverlayError("Overlay Error: Serializd is not configured in your config file")
@@ -2992,6 +3084,7 @@ class Plex(Library):
                 raise OverlayError("Overlay Error: Serializd ratings are only available for shows and episodes")
         elif str(variable_name).startswith("mdb"):
             mdb_item = None
+            lookup_errors = []
             if self.config.MDBList.limit is False:
                 if self.is_show and tvdb_id:
                     try:
@@ -2999,7 +3092,8 @@ class Plex(Library):
                     except LimitReached as err:
                         logger.debug(err)
                     except Failed as err:
-                        logger.error(str(err))
+                        lookup_errors.append(str(err))
+                        logger.debug(str(err))
                     except Exception:
                         logger.trace(f"TVDb ID: {tvdb_id}")
                         raise
@@ -3009,7 +3103,8 @@ class Plex(Library):
                     except LimitReached as err:
                         logger.debug(err)
                     except Failed as err:
-                        logger.error(str(err))
+                        lookup_errors.append(str(err))
+                        logger.debug(str(err))
                     except Exception:
                         logger.trace(f"TMDb ID: {tmdb_id}")
                         raise
@@ -3019,11 +3114,15 @@ class Plex(Library):
                     except LimitReached as err:
                         logger.debug(err)
                     except Failed as err:
-                        logger.error(str(err))
+                        lookup_errors.append(str(err))
+                        logger.debug(str(err))
                     except Exception:
                         logger.trace(f"IMDb ID: {imdb_id}")
                         raise
                 if not mdb_item:
+                    vars(self).setdefault("_overlay_value_misses", set()).add((item.ratingKey, "mdb"))
+                    if lookup_errors:
+                        logger.error(f"MDBList lookup failed for {item.title}: {'; '.join(dict.fromkeys(lookup_errors))}")
                     raise MappingConvertError(f"Mapping/Convert Error: No MdbItem for {item.title} (Guid: {item.guid})")
             if mdb_item:
                 cacheable = getattr(mdb_item, "ratings_valid", True)
@@ -3077,7 +3176,7 @@ class Plex(Library):
                 if anidb_id:
                     anidb_obj = self.config.AniDB.get_anime(anidb_id)
                     cacheable = getattr(anidb_obj, "ratings_valid", True)
-                    if variable_name == "anidb_rating_rating":
+                    if variable_name == "anidb_rating":
                         found_rating = anidb_obj.rating
                     elif variable_name == "anidb_average_rating":
                         found_rating = anidb_obj.average
@@ -3113,7 +3212,7 @@ class Plex(Library):
                 return None
             found_rating = float(found_rating)
             if self.config.Cache and cacheable:
-                self.config.Cache.update_overlay_value_cache(False, item.ratingKey, variable_name, found_rating)
+                self.config.Cache.update_overlay_value_cache(False, self.overlay_cache_key(item), variable_name, found_rating)
         return found_rating
 
     def get_locked_attributes(self, item, titles=None, year_titles=None, item_type=None):
@@ -3470,7 +3569,10 @@ class Plex(Library):
             if filter_attr in ["resolution", "audio_language", "subtitle_language"]:
                 for media in item.media:
                     if filter_attr == "resolution":
-                        attrs.append(media.videoResolution)
+                        res = str(media.videoResolution) if media.videoResolution else ""
+                        if res.isdigit():
+                            res = f"{res}p"
+                        attrs.append(res)
                     for part in media.parts:
                         if filter_attr == "audio_language":
                             for a in part.audioStreams():
