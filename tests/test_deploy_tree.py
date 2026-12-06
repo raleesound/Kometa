@@ -100,11 +100,25 @@ def test_every_kometa_container_can_tell_the_bridge():
     # the import trigger runs scoped rebuilds in its own container. A container started
     # without the bridge env silently skips the push.
     text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
-    blocks = [b for b in text.split("docker run -d")[1:] if '"${IMAGE}:local"' in b]
+    # kometa-jf is the Jellyfin run: no live_watch push, so no bridge env.
+    blocks = [b for b in text.split("docker run -d")[1:] if '"${IMAGE}:local"' in b and "--name kometa-jf" not in b]
     assert len(blocks) >= 2
     for block in blocks:
         assert '-e LB_BRIDGE_URL="${LB_BRIDGE_URL}"' in block, block
         assert '--env-file "${BRIDGE_ENV_FILE}"' in block, block
+
+
+def test_kometa_jf_is_opt_in_and_guarded():
+    text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    assert 'CONFIG_DIR_JF="${CONFIG_DIR_JF:-}"' in text
+    assert "kometa-jf: CONFIG_DIR_JF unset, skipping" in text
+    for key in ("KOMETA_JELLYFIN_URL", "KOMETA_JELLYFIN_TOKEN", "KOMETA_TMDB_APIKEY", "KOMETA_MDBLIST_APIKEY"):
+        assert key in text
+    # Both locks are checked before either container is recreated.
+    assert 'require_idle "$RUN_LOCK_JF"' in text
+    once = (DEPLOY / "jf-once.sh").read_text(encoding="utf-8")
+    assert "--name kometa-jf-once" in once and '"$@"' in once
+    assert "CONFIG_DIR_JF" in _env_example_keys()
 
 
 def test_deploy_builds_from_files_that_exist():
