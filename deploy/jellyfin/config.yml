@@ -9,15 +9,14 @@
 ## KOMETA_TMDB_APIKEY, KOMETA_MDBLIST_APIKEY. Set them in an env file on the host (mode 0600)
 ## and pass it to the container with --env-file. Never put a value in this file.
 ##
-## Mirrors the Plex config's collection files for the three Jellyfin libraries:
+## Mirrors the Plex config's collection files for the two Jellyfin libraries:
 ##   Movies    -> Jellyfin library "Movies"
 ##   TV Shows  -> Jellyfin library "Shows"      (library_name; the Plex name is kept as the key)
-##   Streaming -> Jellyfin library "Streaming"  (separate library: its films never appear in
-##                "Movies", so Movies collections cannot hold them. The Streaming entry runs
-##                the movie collection files again; same-named collections share ONE box
-##                because collection_scope defaults to shared.)
 ##
 ## Deliberately left out:
+##   - The admin-only "Streaming" library: it was the usenet-stream pilot, streamed films now live in
+##     "Movies", and it is empty. An entry here would rerun every movie collection file for nothing,
+##     and delete_collections on it would remove boxes the Movies library keeps.
 ##   - operations / overlays / remove_overlays: ratings and artwork writes stay on Plex
 ##     (artwork lock hazard on Jellyfin, see artifacts FINDINGS.md).
 ##   - playlist_files: Plexyfin syncs no playlists and a Jellyfin playlist sync to every
@@ -131,11 +130,6 @@ libraries:
     - file: config/movies/kids-themes.yml
     - folder: config/members
 
-  # Streaming-only films (Jellyfin library "Streaming"). Same collection files as Movies.
-  Streaming:
-    server: jellyfin
-    collection_files: *movie_collection_files
-
   TV Shows:
     server: jellyfin
     library_name: Shows
@@ -199,7 +193,7 @@ mdblist:
   cache_expiration: 60
 
 # ---------------------------------------------------------------------------------------
-# TODO (cutover, lead finalises): stream-only fill for the Streaming/Movies libraries.
+# TODO (cutover, lead finalises): stream-only fill for the Movies library.
 # Needs the arr no-op fix (fix/jf-arr-keys-noop) and the stream-only fill (feat/skip-streams)
 # on nightly first. Uncomment at cutover; fill the placeholders from the Plex config's radarr
 # block (same instance); keep skip_streams at its default (false = fill is ON).
