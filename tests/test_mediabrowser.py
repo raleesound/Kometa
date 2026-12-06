@@ -724,8 +724,10 @@ def test_metadata_update_uses_server_item_read_route(kind):
     assert session.calls[1]["json"] == {"Id": "558", "Name": "Star Trek", "Overview": "New"}
 
 
-@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
-@pytest.mark.parametrize("custom_sort", ["custom", "custom.desc", ["title.asc", "year.asc"]])
+@pytest.mark.parametrize(
+    "kind,custom_sort",
+    [("emby", "custom"), ("emby", "custom.desc"), ("emby", ["title.asc", "year.asc"]), ("jellyfin", ["title.asc", "year.asc"])],
+)
 def test_builder_skips_unsupported_collection_ordering(monkeypatch, kind, custom_sort):
     from modules import builder as builder_module
     from tests.factories import make_builder
@@ -2906,3 +2908,80 @@ def test_emby_collection_created_with_members_joins_the_loaded_catalog():
     assert library.get_collection("Star Trek Stuff").ratingKey == "col-2"
     assert len(session.calls) == 3
     assert session.responses == []
+
+
+FILMS = [{"Id": f"f{number}", "Type": "Movie"} for number in range(1, 6)]
+
+
+def _ordered_library(members, own_rows=FILMS, library_id="movies"):
+    state = CollectionServer([{"Id": "box", "Name": "Ranked", "DisplayOrder": "PremiereDate", "_members": members}])
+    return state, _scoped_library(state, library_id, own_rows, "shared")
+
+
+def _member_ids(state):
+    return [row["Id"] for row in state.members["box"]]
+
+
+def test_jellyfin_custom_order_sets_default_display_order_and_moves_only_the_tail():
+    state, library = _ordered_library([FILMS[0], FILMS[1], FILMS[3], FILMS[2], FILMS[4]])
+    wanted = [MediaBrowserItem(row, library) for row in FILMS]
+    assert library.sort_collection_items(library.get_collection("Ranked"), wanted, "custom") is None
+    assert state.boxsets["box"]["DisplayOrder"] == "Default"
+    assert state.removed == [("box", ["f4", "f3", "f5"])]
+    assert _member_ids(state) == ["f1", "f2", "f3", "f4", "f5"]
+
+
+def test_jellyfin_custom_order_in_place_writes_nothing():
+    state, library = _ordered_library(list(FILMS))
+    state.boxsets["box"]["DisplayOrder"] = "Default"
+    collection = library.get_collection("Ranked")
+    assert collection.collectionSort == 2
+    library.sort_collection_items(collection, [MediaBrowserItem(row, library) for row in FILMS], "custom")
+    assert state.removed == []
+    assert _member_ids(state) == ["f1", "f2", "f3", "f4", "f5"]
+
+
+def test_jellyfin_custom_desc_reverses_the_builder_order():
+    state, library = _ordered_library(list(FILMS))
+    library.sort_collection_items(library.get_collection("Ranked"), [MediaBrowserItem(row, library) for row in FILMS], "custom.desc")
+    assert _member_ids(state) == ["f5", "f4", "f3", "f2", "f1"]
+
+
+def test_jellyfin_custom_order_keeps_unreturned_members_after_the_ordered_ones():
+    state, library = _ordered_library([FILMS[4], FILMS[0], FILMS[1]])
+    library.sort_collection_items(library.get_collection("Ranked"), [MediaBrowserItem(row, library) for row in (FILMS[1], FILMS[0])], "custom")
+    assert _member_ids(state) == ["f2", "f1", "f5"]
+
+
+def test_jellyfin_custom_order_in_shared_collection_moves_only_this_librarys_members_and_settles():
+    state, movies = _ordered_library([FILMS[1], SHOWS[0], FILMS[0]], own_rows=FILMS[:2])
+    shows = _scoped_library(state, "shows", SHOWS, "shared")
+    movies.sort_collection_items(movies.get_collection("Ranked"), [MediaBrowserItem(row, movies) for row in FILMS[:2]], "custom")
+    assert _member_ids(state) == ["s1", "f1", "f2"]
+    shows.sort_collection_items(shows.get_collection("Ranked"), [MediaBrowserItem(SHOWS[0], shows)], "custom")
+    movies.sort_collection_items(movies.get_collection("Ranked"), [MediaBrowserItem(row, movies) for row in FILMS[:2]], "custom")
+    assert state.removed == [("box", ["f2", "f1"])]
+    assert _member_ids(state) == ["s1", "f1", "f2"]
+
+
+def test_jellyfin_custom_order_runs_through_builder(monkeypatch):
+    from modules import builder as builder_module
+    from tests.factories import make_builder
+
+    monkeypatch.setattr(builder_module, "logger", FakeLogger())
+    monkeypatch.setattr(browser_module, "logger", FakeLogger())
+    state, library = _ordered_library([FILMS[2], FILMS[0], FILMS[1]], own_rows=FILMS[:3])
+    found = [MediaBrowserItem(row, library) for row in FILMS[:3]]
+    make_builder(library=library, obj=library.get_collection("Ranked"), custom_sort="custom", found_items=found).sort_collection()
+    assert state.boxsets["box"]["DisplayOrder"] == "Default"
+    assert _member_ids(state) == ["f1", "f2", "f3"]
+
+
+def test_emby_keeps_server_order_for_custom_collections():
+    state = CollectionServer([{"Id": "box", "Name": "Ranked", "_members": [FILMS[1], FILMS[0]]}])
+    library = _scoped_library(state, "movies", FILMS, "shared", kind="emby")
+    collection = library.get_collection("Ranked")
+    assert library.collection_order_query(collection, "custom") is False
+    library.sort_collection_items(collection, [MediaBrowserItem(row, library) for row in FILMS[:2]], "custom")
+    assert state.removed == []
+    assert "DisplayOrder" not in state.boxsets["box"]

@@ -593,7 +593,7 @@ class MediaBrowserItem(NativeItemMetadata):
         self.childCount = self.data.get("ChildCount") or self.data.get("RecursiveItemCount") or 0
         self.smart = False
         self.collectionMode = -1
-        self.collectionSort = {"PremiereDate": 0, "SortName": 1}.get(self.data.get("DisplayOrder") or "", -1)
+        self.collectionSort = {"PremiereDate": 0, "SortName": 1, "Default": 2}.get(self.data.get("DisplayOrder") or "", -1)
         self.locations = [source["Path"] for source in self.data.get("MediaSources") or [] if source.get("Path")] or ([self.data["Path"]] if self.data.get("Path") else [])
         self.posterUrl = self.library.find_poster_url(self)
         self.thumb = self.posterUrl
@@ -1743,10 +1743,18 @@ class MediaBrowser(Library):
             fields.update({"added.asc": "DateCreated", "year.asc": "ProductionYear", "duration.asc": "Runtime", "content_rating.asc": "OfficialRating"})
         return fields
 
+    @property
+    def supports_custom_item_order(self):
+        # Jellyfin keeps a boxset's members in stored order when its DisplayOrder is "Default" (BoxSet.Sort).
+        return self.server.type_name == "jellyfin"
+
     def collection_order_query(self, collection, data):
         if data in ("custom", "custom.asc", "custom.desc"):
-            return False
-        display_order = self.collection_order_options.get(data)
+            if not self.supports_custom_item_order:
+                return False
+            display_order = "Default"
+        else:
+            display_order = self.collection_order_options.get(data)
         if display_order is None:
             logger.warning(f"{self._server().type_label} Warning: Collection order {data} is not supported; keeping the server's display order")
             return False
@@ -1761,7 +1769,42 @@ class MediaBrowser(Library):
             if self.collection_order_query(collection, order[0]):
                 logger.info(f"Collection display order updated: {order[0]}")
             return
+        if order in ("custom", "custom.asc", "custom.desc") and self.supports_custom_item_order:
+            self._custom_order_collection(collection, items, descending=order == "custom.desc")
+            return
         logger.warning(f"Collection Warning: Custom item ordering is not supported by {self.server.display_name}; keeping the server's display order")
+
+    def _custom_order_collection(self, collection, items, descending=False):
+        """Stores the collection's members in the builder's order.
+
+        Jellyfin has no call that moves a collection member, so the members from the first one out of place onward are removed and re-added in order.
+        Only this library's members are moved. In a shared collection another library's members keep their relative order and stay ahead of the
+        moved ones, so the next run of either library finds its own members already in order and changes nothing.
+        """
+        collection = self._collection(collection)
+        if self.collection_order_query(collection, "custom"):
+            logger.info("Collection display order updated: custom")
+        rows = self._collection_member_rows(collection)
+        own = self._library_member_ids(rows) if self.collection_scope == "shared" else {str(row.get("Id")) for row in rows if row.get("Id")}
+        current = [str(row["Id"]) for row in rows if str(row.get("Id")) in own]
+        wanted = list(dict.fromkeys(str(_item_id(item)) for item in items))
+        if descending:
+            wanted.reverse()
+        member_ids = set(current)
+        wanted = [item_id for item_id in wanted if item_id in member_ids]
+        wanted_ids = set(wanted)
+        # Members the builder did not return (sync_mode: append) keep their order after the ordered ones, as Plex leaves them.
+        target = wanted + [item_id for item_id in current if item_id not in wanted_ids]
+        start = next((index for index, (have, want) in enumerate(zip(current, target)) if have != want), None)
+        if start is None:
+            logger.info("No Sorting Required")
+            return False
+        moving = target[start:]
+        logger.info(f"Reordering {len(moving)} of {len(target)} members of {collection.title}")
+        vars(self).pop("_collection_search_memberships", None)
+        self.client.remove_collection_items(collection.ratingKey, current[start:])
+        self.client.add_collection_items(collection.ratingKey, moving)
+        return True
 
     def collection_visibility(self, collection):
         return {"library": True, "home": True, "shared": True}

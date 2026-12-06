@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Apply `collection_order: custom` and `custom.desc` on Jellyfin. Kometa sets the collection's `DisplayOrder` to `Default` and stores the members in the builder's order, removing and re-adding only the members from the first one out of place. In a shared collection each library orders only its own members. Emby still keeps its own order.
 - Pace every write Kometa sends to Plex so a run never monopolises Plex's database. Back-to-back collection sorts and edits held Plex's SQLite write lock almost continuously, and other clients' writes, such as members' watch-state updates, failed with "Waited over 10 seconds for a busy database". New global `plex` settings `write_delay` (default 1 s between writes), `write_slow_threshold` (default 1 s) and `write_backoff_factor` (default 2: after a slow or failed write, wait twice its duration; 5xx errors and timeouts also double the wait until healthy writes recover it). Reads are not delayed, and Jellyfin, Emby and Silo libraries are unaffected.
 - Add Norwegian language ('no') to language overlay options, and clarification in tooltip about why it needs to be in quote marks
 - Honour `clean_bundles`, `empty_trash` and `optimize` on a `media_servers` entry with `type: plex`. They override the global `plex` block for libraries on that server; a library's own `plex` block still takes precedence. Before, they were silently ignored there.
