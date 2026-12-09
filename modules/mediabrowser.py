@@ -44,6 +44,8 @@ ITEM_FIELDS = (
 )
 PAGE_SIZE = 200
 COLLECTION_BATCH_SIZE = 100
+# Jellyfin's DisplayOrder that leaves collection members in the order they were added (10.11.5 and later).
+CUSTOM_DISPLAY_ORDER = "Default"
 LOCAL_COLLECTION_SORTS = {"title": "SortName", "release": "PremiereDate", "added": "DateCreated", "year": "ProductionYear", "audience_rating": "CommunityRating", "critic_rating": "CriticRating"}
 IMAGE_TYPES = {"poster": "Primary", "background": "Backdrop", "backdrop": "Backdrop", "logo": "Logo", "banner": "Banner", "square_art": "Thumb"}
 CONTENT_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif"}
@@ -593,7 +595,7 @@ class MediaBrowserItem(NativeItemMetadata):
         self.childCount = self.data.get("ChildCount") or self.data.get("RecursiveItemCount") or 0
         self.smart = False
         self.collectionMode = -1
-        self.collectionSort = {"PremiereDate": 0, "SortName": 1, "Default": 2}.get(self.data.get("DisplayOrder") or "", -1)
+        self.collectionSort = {"PremiereDate": 0, "SortName": 1, CUSTOM_DISPLAY_ORDER: 2}.get(self.data.get("DisplayOrder") or "", -1)
         self.locations = [source["Path"] for source in self.data.get("MediaSources") or [] if source.get("Path")] or ([self.data["Path"]] if self.data.get("Path") else [])
         self.posterUrl = self.library.find_poster_url(self)
         self.thumb = self.posterUrl
@@ -1661,6 +1663,14 @@ class MediaBrowser(Library):
                 values.append(len(sources) > 1)
         return values
 
+    def child_media_values(self, item, field):
+        found = []
+        for episode in self._filter_episode_children(item):
+            if "MediaSources" not in episode.data and "MediaStreams" not in episode.data:
+                episode.apply(self._item_detail(episode.ratingKey))
+            found.extend(search_values(self._search_metadata(episode), field))
+        return found
+
     def _filter_episode_children(self, item):
         parent_field = "SeasonId" if item.type == "season" else "SeriesId"
         indexes = vars(self).setdefault("_filter_episode_indexes", {})
@@ -1752,7 +1762,7 @@ class MediaBrowser(Library):
         if data in ("custom", "custom.asc", "custom.desc"):
             if not self.supports_custom_item_order:
                 return False
-            display_order = "Default"
+            display_order = CUSTOM_DISPLAY_ORDER
         else:
             display_order = self.collection_order_options.get(data)
         if display_order is None:
@@ -1782,6 +1792,10 @@ class MediaBrowser(Library):
         returned are moved. Another library's members in a shared collection, and members the builder did not return (``sync_mode: append``), are never
         removed and keep their places, so the next run of either library finds its own members already in order and changes nothing.
         """
+        if getattr(self.client, "_metadata_write_queue", None) is not None:
+            # Queued metadata writes would land after the removals and re-adds, so the order would be applied against a stale collection.
+            logger.warning("Jellyfin Warning: Custom collection ordering can't run during a metadata update batch; keeping the server's display order")
+            return False
         collection = self._collection(collection)
         if self.collection_order_query(collection, "custom"):
             logger.info("Collection display order updated: custom")
@@ -1795,16 +1809,8 @@ class MediaBrowser(Library):
         target = [item_id for item_id in target if item_id in member_ids]
         # Adding appends at the end, so after the moves the kept members come first, in their current relative order, and the re-added ones follow
         # in the order they were added. The kept members must therefore be a prefix of the target that already appears in that order in the
-        # collection. The longest such prefix is found greedily: each next target member is searched for after the previous one's position.
-        kept = 0
-        position = 0
-        for item_id in target:
-            try:
-                position = current.index(item_id, position) + 1
-            except ValueError:
-                break
-            kept += 1
-        moving = target[kept:]
+        # collection; _members_to_move finds the longest such prefix.
+        moving = _members_to_move(current, target)
         if not moving:
             logger.info("No Sorting Required")
             return False
@@ -1819,6 +1825,17 @@ class MediaBrowser(Library):
         lost = self._restore_collection_members(collection, moving)
         if lost:
             logger.error(f"Collection Error: {len(lost)} members of {collection.title} were removed to reorder them and could not be added back: {', '.join(lost)}")
+            return True
+        # Members this run did not move keep their places and the moved ones follow them, so that is the order the server should now report.
+        moved = set(moving)
+        expected = [item_id for item_id in current if item_id not in moved] + moving
+        try:
+            stored = [str(row["Id"]) for row in self._collection_member_rows(collection) if str(row.get("Id")) in member_ids]
+        except Failed as error:
+            logger.warning(f"Collection Warning: Reading the members of {collection.title} to check their order failed: {error}")
+            return True
+        if stored != expected:
+            logger.warning(f"Jellyfin Warning: The server didn't keep the custom order for {collection.title}; custom ordering needs Jellyfin 10.11.5 or later")
         return True
 
     def _restore_collection_members(self, collection, item_ids):
@@ -1945,6 +1962,20 @@ def kometa_library_type(collection_type, product):
     if mapped is None:
         raise Failed(f"{product} Error: Library type '{collection_type}' is not movies or tvshows")
     return mapped
+
+
+def _members_to_move(current, desired):
+    """The members to remove and add back, in order, so a collection in ``current`` order ends up in ``desired`` order.
+
+    Added members go to the end, so only the longest leading run of ``desired`` that is already in order can stay; everything after it moves.
+    """
+    position = {key: index for index, key in enumerate(current)}
+    last = -1
+    for index, key in enumerate(desired):
+        if position[key] < last:
+            return desired[index:]
+        last = position[key]
+    return []
 
 
 def _path_id(value):
