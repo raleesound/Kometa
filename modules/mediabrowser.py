@@ -1189,6 +1189,26 @@ class MediaBrowser(Library):
     def _collection_member_rows(self, collection):
         return self.client.items({"parentId": collection.ratingKey, "recursive": "false"})
 
+    def collection_belongs_to_other_libraries(self, collection):
+        """With ``collection_scope: shared``, whether every member of ``collection`` is another library's item.
+
+        Library operations such as ``delete_collections``, ``show_unconfigured`` and ``assets_for_all_collections`` skip these collections, as do
+        dynamic collections with ``sync: true``: each library on the server lists every collection. An empty collection belongs to no library and
+        is not skipped. Reads the collection's members, one request per call. If they can't be read, the collection is treated as another
+        library's, so nothing is deleted or changed on a guess.
+        """
+        if self.collection_scope != "shared" or not isinstance(collection, MediaBrowserCollection) or not collection.ratingKey:
+            return False
+        try:
+            rows = self._collection_member_rows(collection)
+        except Failed as e:
+            logger.warning(f"{self._server().type_label} Warning: Skipping collection {collection.title}; its items could not be read. {e}")
+            return True
+        if rows and not self._library_member_ids(rows):
+            logger.debug(f"Skipping collection {collection.title}; it only holds items from other libraries")
+            return True
+        return False
+
     @staticmethod
     def _collection_owner(collection):
         # Emby stores provider ID keys case-insensitively and can return this one as "kometalibrary".
@@ -1430,7 +1450,16 @@ class MediaBrowser(Library):
             known = [item for item in items if sort_value(item) is not None]
             missing = [item for item in items if sort_value(item) is None]
             known.sort(key=lambda item: float(cast("str | int | float", sort_value(item))) if FIELD_TYPES.get(field) == "number" else str(sort_value(item)).casefold(), reverse=order == "desc")
-            return (known + missing)[: definition.get("limit")]
+            ordered = known + missing
+            if uri_args.get("parent_level") == "show":
+                shows = {str(show.ratingKey): show for show in self.get_all()}
+                parents = {}
+                for item in ordered:
+                    show = shows.get(str(item.data.get("SeriesId")))
+                    if show is not None:
+                        parents.setdefault(show.ratingKey, show)
+                ordered = list(parents.values())
+            return ordered[: definition.get("limit")]
         if isinstance(uri_args, dict) and "local_metadata_search" in uri_args:
             predicate = compile_selector(uri_args["local_metadata_search"], self.server.type_label)
             return [

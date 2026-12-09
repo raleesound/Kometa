@@ -13,10 +13,10 @@ from plexapi.video import Episode, Movie, Season, Show
 from modules import anidb, plex, timings, tvdb, util
 from modules.asset_audit import run_unused_assets_report
 from modules.media_server import Capability
-from modules.native_metadata import apply_edit, backup_metadata, current_value, is_native
+from modules.native_metadata import apply_edit, backup_metadata, browser_content_rating, current_value, is_native
 from modules.rating_operations import BROWSER_RATING_FIELDS, SILO_OPERATIONS, browser_rating_value, update_silo_ratings
 from modules.request import urlparse
-from modules.util import CollectionNotFound, Failed, LimitReached
+from modules.util import CollectionNotFound, Failed, LimitReached, ServiceError
 
 logger = util.logger
 
@@ -997,6 +997,20 @@ class Operations:
                             try:
                                 if option == "omdb":
                                     new_rating = omdb_obj().content_rating  # noqa
+                                elif option == "tmdb":
+                                    try:
+                                        new_rating = self.config.TMDb.get_content_rating(tmdb_obj().tmdb_id, self.library.is_movie)
+                                        if new_rating and getattr(getattr(self.library, "server", None), "type_name", None) in ("jellyfin", "emby"):
+                                            new_rating = browser_content_rating(new_rating)
+                                    except ServiceError as err:
+                                        # TMDb is down: keep the current rating rather than switching to the next source until it is back
+                                        logger.error(str(err))
+                                        new_rating = None
+                                        break
+                                    except Failed as err:
+                                        if str(err):
+                                            logger.error(str(err))
+                                        raise
                                 elif option == "mdb":
                                     _rating = mdb_obj().content_rating  # noqa
                                     new_rating = _rating if _rating else None
@@ -1943,6 +1957,9 @@ class Operations:
 
             unmanaged_collections = []
             unconfigured_collections = []
+            # On Jellyfin and Emby every library lists every collection. collection_belongs_to_other_libraries reads the collection's members,
+            # so it runs only when the answer changes what happens to the collection.
+            lists_used = self.library.show_unmanaged or self.library.show_unconfigured or self.library.assets_for_all_collections or self.library.mass_collection_mode
             browser_collections = getattr(getattr(self.library, "server", None), "type_name", None) in ("jellyfin", "emby")
             # Native listings include tags and counts. Refresh once after any
             # membership edits, rather than reloading every collection.
@@ -1961,15 +1978,22 @@ class Operations:
                 labels = [la.tag for la in self.library.item_labels(col)] if self.library.supports(Capability.GET_ITEM_LABELS) else []
 
                 if should_be_deleted(col, labels, configured, managed, None if col.smart and ignore_smart else less):
+                    if self.library.collection_belongs_to_other_libraries(col):
+                        continue
                     try:
-                        self.library.delete_collection(col)
-                        logger.info(f"{col.title} Deleted")
+                        # False: a Jellyfin or Emby collection kept for another library's items, which delete_collection logs.
+                        if self.library.delete_collection(col) is not False:
+                            logger.info(f"{col.title} Deleted")
                     except Failed as e:
                         logger.error(e)
                 else:
-                    if "PMM" not in labels and "Kometa" not in labels:
+                    unmanaged = "PMM" not in labels and "Kometa" not in labels
+                    unconfigured = col.title not in configured_names
+                    if (unmanaged or unconfigured) and lists_used and self.library.collection_belongs_to_other_libraries(col):
+                        continue
+                    if unmanaged:
                         unmanaged_collections.append(col)
-                    if col.title not in configured_names:
+                    if unconfigured:
                         unconfigured_collections.append(col)
 
             if self.library.show_unmanaged and len(unmanaged_collections) > 0:
