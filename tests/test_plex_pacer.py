@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import pathlib
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 import requests
@@ -321,6 +322,9 @@ def test_plex_library_installs_the_pacer_on_the_session_it_hands_plexapi(monkeyp
 
     monkeypatch.setattr(Library, "__init__", fake_library_init)
     monkeypatch.setattr(plex_module, "TracedPlexServer", fake_server)
+    # modules.plex binds util.logger at import, which is None unless an earlier test in the same process set it up; under pytest-xdist
+    # that depends on which worker runs this test, so it gets its own logger.
+    monkeypatch.setattr(plex_module, "logger", MagicMock())
     session = requests.Session()
     config = SimpleNamespace(Requests=SimpleNamespace(session=session, global_ssl=True))
     params = {

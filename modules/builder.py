@@ -1029,6 +1029,14 @@ class CollectionBuilder:
         logger.info(f"{server.type_label}: Rebuilding smart_filter as an ordinary collection using local metadata")
 
     @staticmethod
+    def _roll_up_local_search(builder_level, built):
+        search = built[2] if isinstance(built, tuple) and len(built) > 2 else None
+        definition = search.get("local_collection_search") if isinstance(search, dict) else None
+        if builder_level == "show" and isinstance(search, dict) and isinstance(definition, dict) and definition.get("type") in ("episode", "episodes", "season", "seasons"):
+            return (*built[:2], {**search, "parent_level": "show"})
+        return built
+
+    @staticmethod
     def _adapt_list_smart_label(library, data, methods):
         from modules.media_server import MediaServer
 
@@ -1688,14 +1696,7 @@ class CollectionBuilder:
             logger.debug("")
             logger.debug("Validating Method: delete_collections_named")
             logger.debug(f"Value: {data[methods['delete_collections_named']]}")
-            for del_col in util.parse(self.Type, "delete_collections_named", self.data, datatype="strlist", methods=methods):
-                try:
-                    del_obj = self.library.get_collection(del_col, force_search=True)
-                    self.library.delete_collection(del_obj)
-                    logger.info(f"Collection: {del_obj.title} deleted")
-                except Failed as e:
-                    if str(e).startswith("Plex Error: Failed to delete"):
-                        logger.error(e)
+            self._delete_collections_named(util.parse(self.Type, "delete_collections_named", self.data, datatype="strlist", methods=methods))
 
         self.collectionless = "plex_collectionless" in methods and not self.playlist and not self.overlay
 
@@ -3985,7 +3986,8 @@ class CollectionBuilder:
                 dict_methods = {dm.lower(): dm for dm in dict_data}
                 if method_name == "plex_search":
                     try:
-                        self.builders.append((method_name, self.build_filter("plex_search", dict_data) if self.music_playlist or not self.playlist else dict_data))
+                        built = self.build_filter("plex_search", dict_data) if self.music_playlist or not self.playlist else dict_data
+                        self.builders.append((method_name, self._roll_up_local_search(self.builder_level, built)))
                     except FilterFailed as e:
                         if self.ignore_blank_results:
                             raise
@@ -7182,6 +7184,17 @@ class CollectionBuilder:
             return " but could not be deleted"
         self.deleted = True
         return " and was deleted"
+
+    def _delete_collections_named(self, names):
+        for del_col in names:
+            try:
+                del_obj = self.library.get_collection(del_col, force_search=True)
+                # False: a Jellyfin or Emby collection kept for another library's items (collection_scope: shared), which delete_collection logs.
+                if self.library.delete_collection(del_obj) is not False:
+                    logger.info(f"Collection: {del_obj.title} deleted")
+            except Failed as e:
+                if str(e).startswith("Plex Error: Failed to delete"):
+                    logger.error(e)
 
     def delete(self):
         title = self.obj.title if self.obj is not None else self.name

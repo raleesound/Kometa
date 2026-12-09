@@ -10,7 +10,7 @@ Fix: use self.library.collection_names (pre-populated from YAML before the run_o
 
 from collections import Counter
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from plexapi.video import Episode, Season
@@ -456,6 +456,77 @@ def test_delete_collections_counts_successful_deletions_in_run_stats():
     assert library.delete_collection.call_count == 2
 
 
+def _delete_collections_library(collections, delete_result=None, other_libraries=()):
+    library = make_title_test_library([])
+    library.name = "Movies"
+    library.items_library_operation = False
+    library.delete_collections = {"managed": True, "configured": None, "less": None, "ignore_empty_smart_collections": True}
+    library.collection_names = []
+    library.collection_files = []
+    library.assets_for_all_collections = False
+    library.show_unconfigured = True
+    library.stats = {"deleted": 0}
+    library.get_all_collections.return_value = collections
+    library.item_labels.return_value = [SimpleNamespace(tag="Kometa")]
+    library.delete_collection.return_value = delete_result
+    library.collection_belongs_to_other_libraries.side_effect = lambda col: col.title in other_libraries
+    return library
+
+
+def test_delete_collections_reports_a_collection_kept_for_other_libraries(monkeypatch):
+    """A Jellyfin or Emby collection shared with another library is kept, so it isn't logged as deleted (#3985)."""
+    logged = []
+    monkeypatch.setattr(ops_module, "logger", MagicMock(info=MagicMock(side_effect=lambda message="", *args, **kwargs: logged.append(str(message)))))
+    library = _delete_collections_library([make_col("IMDb Popular")], delete_result=False)
+
+    Operations(config=MagicMock(), library=library).run_operations()
+
+    library.delete_collection.assert_called_once()
+    # delete_collection logs that it kept the collection, so it isn't also reported as deleted.
+    assert "IMDb Popular Deleted" not in logged
+
+
+def test_delete_collections_skips_collections_holding_only_other_libraries_items(monkeypatch):
+    """A Movies library neither deletes nor lists a collection that holds only TV items (#3985)."""
+    logged = []
+    monkeypatch.setattr(ops_module, "logger", MagicMock(info=MagicMock(side_effect=lambda message="", *args, **kwargs: logged.append(str(message)))))
+    library = _delete_collections_library([make_col("Reality"), make_col("Biopic Movies")], other_libraries={"Reality"})
+    library.delete_collections = {"managed": False, "configured": None, "less": None, "ignore_empty_smart_collections": True}
+    library.item_labels.return_value = []
+
+    Operations(config=MagicMock(), library=library).run_operations()
+
+    assert [call.args[0].title for call in library.delete_collection.call_args_list] == ["Biopic Movies"]
+    assert "Reality Deleted" not in logged
+
+
+def test_unconfigured_listing_skips_collections_holding_only_other_libraries_items(monkeypatch):
+    logged = []
+    monkeypatch.setattr(ops_module, "logger", MagicMock(info=MagicMock(side_effect=lambda message="", *args, **kwargs: logged.append(str(message)))))
+    library = _delete_collections_library([make_col("Reality"), make_col("Biopic Movies")], other_libraries={"Reality"})
+    library.delete_collections = None
+
+    Operations(config=MagicMock(), library=library).run_operations()
+
+    library.delete_collection.assert_not_called()
+    assert "Biopic Movies" in logged
+    assert "Reality" not in logged
+    assert "1 Unconfigured Collection" in logged
+
+
+def test_collection_operations_check_other_libraries_only_when_it_matters(monkeypatch):
+    """The check reads each collection's members, so a delete_collections run that keeps everything doesn't make it."""
+    monkeypatch.setattr(ops_module, "logger", MagicMock())
+    library = _delete_collections_library([make_col("Biopic Movies")])
+    library.show_unconfigured = False
+    library.item_labels.return_value = []
+
+    Operations(config=MagicMock(), library=library).run_operations()
+
+    library.delete_collection.assert_not_called()
+    library.collection_belongs_to_other_libraries.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # remove_title_parentheses batching (run_operations / items_library_operation)
 # ---------------------------------------------------------------------------
@@ -531,6 +602,7 @@ def make_title_test_library(items):
     library.get_all.return_value = items
     library.reload.side_effect = lambda item, **_: item
     library.item_has_ignore_label.return_value = False
+    library.collection_belongs_to_other_libraries.return_value = False
     library.get_ids.return_value = (None, None, None)
     library.load_list_from_cache.side_effect = lambda keys: [items_by_key[k] for k in keys]
     return library
@@ -721,6 +793,7 @@ def make_mass_edit_library(items, **mass_update_overrides):
     is needed - operations.py falls through to using the option itself as the
     value when it doesn't match a known provider keyword."""
     library = MagicMock()
+    library.collection_belongs_to_other_libraries.return_value = False
     items_by_key = {item.ratingKey: item for item in items}
 
     library.items_library_operation = True
@@ -1598,3 +1671,86 @@ def test_browser_operation_flush_combines_requests_across_attribute_groups(monke
     assert session.calls[0]["json"]["CriticRating"] == 75
     assert session.calls[0]["json"]["OfficialRating"] == "PG-13"
     assert session.calls[0]["json"]["Overview"] == "Keep"
+
+
+class TestTMDbContentRating:
+    def _run(self, config, is_movie=True, sources=("tmdb", "PG-13"), server_type="plex", content_rating=None):
+        item = make_mass_edit_item(1, "Movie A", content_rating=content_rating)
+        library = make_mass_edit_library([item], mass_content_rating_update=list(sources))
+        library.server = SimpleNamespace(type_name=server_type)
+        library.is_movie = is_movie
+        library.is_show = not is_movie
+        library.get_ids.return_value = (603, None, "tt0133093")
+        Operations(config=config, library=library).run_operations()
+        return library
+
+    def test_uses_the_tmdb_certification(self):
+        config = MagicMock()
+        config.TMDb.get_item.return_value = SimpleNamespace(tmdb_id=603)
+        config.TMDb.get_content_rating.return_value = "de/16"
+
+        library = self._run(config)
+
+        config.TMDb.get_content_rating.assert_called_once_with(603, True)
+        library.Plex.editField.assert_called_once_with("contentRating", "de/16")
+
+    def test_passes_the_library_type_for_shows(self):
+        config = MagicMock()
+        config.TMDb.get_item.return_value = SimpleNamespace(tmdb_id=1399)
+        config.TMDb.get_content_rating.return_value = "de/16"
+
+        self._run(config, is_movie=False)
+
+        config.TMDb.get_content_rating.assert_called_once_with(1399, False)
+
+    def test_falls_back_to_the_next_source_without_a_certification(self):
+        config = MagicMock()
+        config.TMDb.get_item.return_value = SimpleNamespace(tmdb_id=603)
+        config.TMDb.get_content_rating.return_value = None
+
+        library = self._run(config)
+
+        library.Plex.editField.assert_called_once_with("contentRating", "PG-13")
+
+    def test_falls_back_to_the_next_source_when_tmdb_fails(self):
+        ops_module.logger.reset_mock()
+        config = MagicMock()
+        config.TMDb.get_item.return_value = SimpleNamespace(tmdb_id=603)
+        config.TMDb.get_content_rating.side_effect = ops_module.Failed("TMDb Error: No Movie found for TMDb ID 603")
+
+        library = self._run(config)
+
+        library.Plex.editField.assert_called_once_with("contentRating", "PG-13")
+        ops_module.logger.error.assert_any_call("TMDb Error: No Movie found for TMDb ID 603")
+
+    def test_keeps_the_current_rating_when_tmdb_is_unavailable(self):
+        ops_module.logger.reset_mock()
+        config = MagicMock()
+        config.TMDb.get_item.return_value = SimpleNamespace(tmdb_id=603)
+        config.TMDb.get_content_rating.side_effect = ops_module.ServiceError("TMDb Error: Service unavailable after 6 attempts")
+
+        library = self._run(config)
+
+        library.Plex.editField.assert_not_called()
+        ops_module.logger.error.assert_any_call("TMDb Error: Service unavailable after 6 attempts")
+
+    @pytest.mark.parametrize("server_type, expected", [("plex", "de/16"), ("silo", "de/16"), ("jellyfin", "FSK-16"), ("emby", "FSK-16")])
+    def test_writes_the_country_form_the_server_uses(self, server_type, expected):
+        config = MagicMock()
+        config.TMDb.get_item.return_value = SimpleNamespace(tmdb_id=603)
+        config.TMDb.get_content_rating.return_value = "de/16"
+
+        with patch.object(ops_module, "is_native", return_value=False):
+            library = self._run(config, server_type=server_type)
+
+        library.Plex.editField.assert_called_once_with("contentRating", expected)
+
+    def test_unchanged_emby_rating_is_not_rewritten(self):
+        config = MagicMock()
+        config.TMDb.get_item.return_value = SimpleNamespace(tmdb_id=603)
+        config.TMDb.get_content_rating.return_value = "de/16"
+
+        with patch.object(ops_module, "is_native", return_value=False):
+            library = self._run(config, server_type="emby", content_rating="FSK-16")
+
+        library.Plex.editField.assert_not_called()

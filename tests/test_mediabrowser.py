@@ -2152,6 +2152,47 @@ def test_local_collection_search_selects_requested_tv_scope(kind, scope, level, 
     assert library.client.session.calls == []
 
 
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+@pytest.mark.parametrize("scope,level", [("episodes", "episode"), ("seasons", "season")])
+def test_show_collection_lists_the_shows_of_matching_episodes_once(kind, scope, level, monkeypatch):
+    from modules import builder as builder_module
+
+    monkeypatch.setattr(builder_module, "logger", FakeLogger())
+    library = _library(MediaBrowserClient(_server(kind), session=FakeSession([])), kind=kind)
+    library.is_movie = False
+    library.is_show = True
+    library.type = "Show"
+    shows = [MediaBrowserItem({"Id": key, "Name": key, "Type": "Series"}, library) for key in ("a", "b", "c")]
+    rows = [
+        MediaBrowserItem({"Id": "a1", "Name": "a1", "Type": level.title(), "SeriesId": "a", "PremiereDate": "2026-11-01T00:00:00Z"}, library),
+        MediaBrowserItem({"Id": "a2", "Name": "a2", "Type": level.title(), "SeriesId": "a", "PremiereDate": "2026-11-02T00:00:00Z"}, library),
+        MediaBrowserItem({"Id": "b1", "Name": "b1", "Type": level.title(), "SeriesId": "b", "PremiereDate": "2026-10-01T00:00:00Z"}, library),
+        MediaBrowserItem({"Id": "c1", "Name": "c1", "Type": level.title(), "SeriesId": "c", "PremiereDate": "2020-01-01T00:00:00Z"}, library),
+    ]
+    library.get_all = MagicMock(side_effect=lambda builder_level=None, **kwargs: rows if builder_level else shows)
+    data = {"smart_filter": {"type": scope, "any": {"release.after": "2025-01-01"}, "sort_by": "release.desc"}}
+    builder_module.CollectionBuilder._adapt_local_smart_filter(library, data, {"smart_filter": "smart_filter"})
+    search = library.build_local_search(data["plex_search"])
+    rolled = builder_module.CollectionBuilder._roll_up_local_search("show", search)
+    assert [item.ratingKey for item in library.fetchItems(rolled[2])] == ["a", "b"]
+    limited = {**rolled[2], "local_collection_search": {**rolled[2]["local_collection_search"], "limit": 1}}
+    assert [item.ratingKey for item in library.fetchItems(limited)] == ["a"]
+    assert builder_module.CollectionBuilder._roll_up_local_search(level, search) is search
+    assert [item.ratingKey for item in library.fetchItems(search[2])] == ["a2", "a1", "b1"]
+    assert library.client.session.calls == []
+
+
+def test_roll_up_local_search_leaves_other_searches_alone():
+    from modules.builder import CollectionBuilder
+
+    plain = (None, "label", {"local_collection_search": {"type": "shows", "any": {"title": "x"}}})
+    assert CollectionBuilder._roll_up_local_search("show", plain) is plain
+    metadata = (None, "label", {"local_metadata_search": {"title": "x"}})
+    assert CollectionBuilder._roll_up_local_search("show", metadata) is metadata
+    raw = {"any": {"title": "x"}}
+    assert CollectionBuilder._roll_up_local_search("show", raw) is raw
+
+
 @pytest.mark.parametrize("scope", ["episodes", "seasons"])
 def test_movie_collection_search_rejects_tv_child_scope(scope):
     library = _library(MediaBrowserClient(_server(), session=FakeSession([])))
@@ -2844,6 +2885,24 @@ def test_builder_reports_a_kept_shared_collection():
     assert builder.deleted is False
 
 
+def test_renamed_default_cleanup_keeps_a_collection_another_library_uses(monkeypatch):
+    """Renaming a default in the TV library doesn't delete the Movies collection under the old name (#3985)."""
+    from modules import builder as builder_module
+    from tests.factories import make_builder
+
+    builder_logger, browser_logger = FakeLogger(), FakeLogger()
+    monkeypatch.setattr(builder_module, "logger", builder_logger)
+    monkeypatch.setattr(browser_module, "logger", browser_logger)
+    state = CollectionServer([{"Id": "box", "Name": "IMDb Popular", "_members": MOVIES}])
+    shows = _scoped_library(state, "shows", SHOWS, "shared")
+    make_builder(library=shows)._delete_collections_named(["IMDb Popular"])
+    assert state.deleted == []
+    assert [row["Id"] for row in state.members["box"]] == ["m1", "m2"]
+    # The library logs that it kept the collection; the builder doesn't also report it as deleted.
+    assert builder_logger.info_messages == []
+    assert browser_logger.info_messages == ["Collection IMDb Popular kept because 2 items from other libraries remain; removed 0 items from shows"]
+
+
 def test_library_scope_reads_emby_lowercased_owner_key():
     """Emby can return provider ID keys lower-cased."""
     state = CollectionServer([{"Id": "box", "Name": "IMDb Popular (shows)", "ProviderIds": {"kometalibrary": "shows"}, "_members": SHOWS}])
@@ -2853,6 +2912,42 @@ def test_library_scope_reads_emby_lowercased_owner_key():
     assert state.boxsets["box"]["ProviderIds"] == {"kometalibrary": "shows"}
     movies = _scoped_library(state, "movies", MOVIES, "library", kind="emby")
     assert movies.get_all_collections() == []
+
+
+def test_shared_scope_spots_collections_holding_only_other_librarys_items():
+    """Library operations skip these: every library on the server lists every collection (#3985)."""
+    state = CollectionServer(
+        [
+            {"Id": "tv", "Name": "Reality", "_members": SHOWS},
+            {"Id": "mixed", "Name": "IMDb Popular", "_members": MOVIES + SHOWS},
+            {"Id": "empty", "Name": "Empty", "_members": []},
+        ]
+    )
+    movies = _scoped_library(state, "movies", MOVIES, "shared")
+    tv, mixed, empty = (movies.get_collection(name) for name in ("Reality", "IMDb Popular", "Empty"))
+    assert [movies.collection_belongs_to_other_libraries(c) for c in (tv, mixed, empty)] == [True, False, False]
+
+
+def test_shared_scope_treats_a_collection_it_cannot_read_as_another_librarys(monkeypatch):
+    """Nothing is deleted or changed on a guess when the members can't be read."""
+    logger = FakeLogger()
+    monkeypatch.setattr(browser_module, "logger", logger)
+    state = CollectionServer([{"Id": "box", "Name": "IMDb Popular", "_members": MOVIES}])
+    movies = _scoped_library(state, "movies", MOVIES, "shared")
+    collection = movies.get_collection("IMDb Popular")
+
+    def fail(params, **kwargs):
+        raise Failed("Jellyfin Error: 503")
+
+    state.items = fail
+    assert movies.collection_belongs_to_other_libraries(collection) is True
+    assert "Skipping collection IMDb Popular; its items could not be read" in logger.warning_messages[0]
+
+
+def test_library_scope_never_reports_a_collection_as_another_librarys():
+    state = CollectionServer([{"Id": "box", "Name": "Reality (movies)", "ProviderIds": {"KometaLibrary": "movies"}, "_members": SHOWS}])
+    movies = _scoped_library(state, "movies", MOVIES, "library")
+    assert movies.collection_belongs_to_other_libraries(movies.get_collection("Reality")) is False
 
 
 READ_ONLY_DTO = {
@@ -3196,6 +3291,46 @@ def test_jellyfin_custom_order_keeps_members_the_run_did_not_return(monkeypatch)
     # The fork never removes a member the run did not return: "x" keeps its place and the moved member goes after it.
     assert client.members == ["x", "2", "1"]
     assert [call for call in client.calls if call[0] in ("remove", "add")] == [("remove", ["1"]), ("add", ["1"])]
+
+
+def _ordering_library(client, library_id, own_keys):
+    library = _library(client)
+    library.library_id = library.name = library_id
+    library.get_all = lambda: _items(library, *own_keys)
+    return library
+
+
+@pytest.mark.parametrize("order", ["custom", "custom.desc"])
+def test_jellyfin_custom_order_leaves_other_librarys_items_in_place_in_a_shared_collection(monkeypatch, order):
+    """Two libraries ordering one shared collection don't move each other's items, so a second pass changes nothing (#3985)."""
+    monkeypatch.setattr(browser_module, "logger", FakeLogger())
+    client = FakeOrderedCollectionClient(["m1", "s1", "m2", "s2", "m3"], display_order="Default")
+    movies = _ordering_library(client, "movies", ["m1", "m2", "m3"])
+    shows = _ordering_library(client, "shows", ["s1", "s2"])
+    movie_order, show_order = ["m3", "m1", "m2"], ["s2", "s1"]
+    if order == "custom.desc":
+        movie_order, show_order = movie_order[::-1], show_order[::-1]
+    for _ in range(2):
+        movies.sort_collection_items(_ordered_collection(movies, "Default"), _items(movies, "m3", "m1", "m2"), order)
+        shows.sort_collection_items(_ordered_collection(shows, "Default"), _items(shows, "s2", "s1"), order)
+    assert [key for key in client.members if key.startswith("m")] == movie_order
+    assert [key for key in client.members if key.startswith("s")] == show_order
+    client.calls.clear()
+    movies.sort_collection_items(_ordered_collection(movies, "Default"), _items(movies, "m3", "m1", "m2"), order)
+    shows.sort_collection_items(_ordered_collection(shows, "Default"), _items(shows, "s2", "s1"), order)
+    assert [call for call in client.calls if call[0] in ("remove", "add")] == []
+
+
+def test_jellyfin_custom_order_keeps_other_librarys_items_where_they_are(monkeypatch):
+    monkeypatch.setattr(browser_module, "logger", FakeLogger())
+    # "x" is this library's, from an earlier append-mode run; "s1" belongs to another library.
+    client = FakeOrderedCollectionClient(["m1", "s1", "x", "m2"], display_order="Default")
+    movies = _ordering_library(client, "movies", ["m1", "m2", "x"])
+    movies.sort_collection_items(_ordered_collection(movies, "Default"), _items(movies, "m2", "m1"), "custom")
+    # The fork moves only this library's members the run returned, and only those out of order: "m1" is removed and re-added after "m2".
+    # Neither the other library's "s1" nor the unreturned "x" is ever removed, so both keep their place ahead of the moved member.
+    assert client.members == ["s1", "x", "m2", "m1"]
+    assert [call for call in client.calls if call[0] in ("remove", "add")] == [("remove", ["m1"]), ("add", ["m1"])]
 
 
 def test_jellyfin_custom_order_warns_when_the_server_does_not_keep_it(monkeypatch):
