@@ -712,7 +712,7 @@ class MediaBrowser(Library):
         logger.secret(self.token)
         self.client = client or MediaBrowserClient(server)
         self.session = self.client.session
-        self.write_pacer = self.client.write_pacer
+        self.write_pacer = getattr(self.client, "write_pacer", None)
         self.pacing_label = server.type_label
         self.client.ensure_user()
         record = select_library(self.client.virtual_folders(), params["name"], server.type_label)
