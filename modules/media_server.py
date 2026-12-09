@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import requests
 from requests.utils import default_headers
 
-from modules import util
+from modules import plex_pacer, util
 from modules.util import Failed
 
 
@@ -462,6 +462,7 @@ def build_media_server(name, data):
 
         server_class = JellyfinMediaServer if server_type == "jellyfin" else EmbyMediaServer
         payload["collection_scope"] = data.get("collection_scope")
+        payload.update({attr: data.get(attr) for attr in plex_pacer.CONFIG_DEFAULTS})
         return server_class.from_config(payload, name=str(name), user_id=data.get("user"))
     if server_type == "plex":
         payload.update({attr: data.get(attr) for attr in PLEX_MAINTENANCE})

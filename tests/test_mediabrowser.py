@@ -442,7 +442,7 @@ def test_unsafe_or_nontransient_requests_are_not_retried(monkeypatch, method, er
 
 
 def _server(kind="jellyfin", **overrides):
-    values = {"url": "http://media:8096", "token": "token", "name": "Cinema", "user_id": "user-1"}
+    values = {"url": "http://media:8096", "token": "token", "name": "Cinema", "user_id": "user-1", "write_pacing": {"write_delay": 0, "write_backoff_factor": 0}}
     values.update(overrides)
     return JellyfinMediaServer(**values) if kind == "jellyfin" else EmbyMediaServer(**values)
 
@@ -3255,3 +3255,28 @@ def test_jellyfin_custom_order_check_ignores_members_it_did_not_move(monkeypatch
     assert _member_ids(state) == ["f3", "s1", "f1", "f2"]
     assert not any("10.11.5" in message for message in log.warning_messages)
     assert log.error_messages == []
+
+
+def test_jellyfin_writes_are_paced_by_default_and_reads_are_not():
+    server = build_media_server("jf", {"type": "jellyfin", "url": "http://media:8096", "token": "token"})
+    assert server.write_pacing == {"write_delay": 1.0, "write_slow_threshold": 1.0, "write_backoff_factor": 2.0}
+    client = MediaBrowserClient(server, session=FakeSession([FakeResponse({}), FakeResponse({"Id": "c"}), FakeResponse({})]))
+    waits = []
+    client.write_pacer._sleep = waits.append
+    client.request("GET", "/Items")
+    client.request("POST", "/Collections")
+    client.request("DELETE", "/Collections/c/Items")
+    assert client.write_pacer.writes == 2
+    assert len(waits) == 1 and 0 < waits[0] <= 1.0
+
+
+def test_jellyfin_pacing_settings_come_from_media_servers_config():
+    server = build_media_server("jf", {"type": "jellyfin", "url": "http://media:8096", "token": "token", "write_delay": 3, "write_backoff_factor": 0})
+    client = MediaBrowserClient(server, session=FakeSession([]))
+    assert (client.write_pacer.write_delay, client.write_pacer.write_backoff_factor, client.write_pacer.write_slow_threshold) == (3.0, 0.0, 1.0)
+
+
+def test_jellyfin_rejects_negative_write_delay():
+    server = build_media_server("jf", {"type": "jellyfin", "url": "http://media:8096", "token": "token", "write_delay": -1})
+    with pytest.raises(Failed, match="write_delay"):
+        MediaBrowserClient(server, session=FakeSession([]))

@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 import requests
 
-from modules import util
+from modules import plex_pacer, util
 from modules.library import Library
 from modules.media_server import Capability, CapabilityMatrix, MediaServer, ServerSession, log_server_connection, register_media_server
 from modules.mediabrowser_search import FIELD_TYPES, SORT_FIELDS, compile_selector, requires_media
@@ -129,8 +129,12 @@ class JellyfinMediaServer(MediaServer):
     type_name = "jellyfin"
     type_label = "Jellyfin"
 
-    def __init__(self, url, token, timeout=60, verify_ssl=None, db_cache=None, name=None, user_id=None, collection_scope=None):
+    def __init__(self, url, token, timeout=60, verify_ssl=None, db_cache=None, name=None, user_id=None, collection_scope=None, write_pacing=None):
         super().__init__(url=url, token=token, timeout=timeout, verify_ssl=verify_ssl, db_cache=db_cache, name=name)
+        # Same pacing as Plex writes (modules/plex_pacer.py): a gap after every mutating request, growing with the
+        # write's own duration and with failures, so a run never saturates the server other clients depend on.
+        write_pacing = write_pacing or {}
+        self.write_pacing = {attr: default if write_pacing.get(attr) is None else write_pacing[attr] for attr, default in plex_pacer.CONFIG_DEFAULTS.items()}
         self.user_id = str(user_id).strip() if user_id else None
         scope = "shared" if collection_scope is None else str(collection_scope).strip().lower()
         if scope not in COLLECTION_SCOPES:
@@ -152,6 +156,7 @@ class JellyfinMediaServer(MediaServer):
             name=name,
             user_id=user_id if user_id is not None else server_config.get("user"),
             collection_scope=server_config.get("collection_scope"),
+            write_pacing={attr: server_config.get(attr) for attr in plex_pacer.CONFIG_DEFAULTS},
         )
 
 
@@ -179,6 +184,11 @@ class MediaBrowserClient:
         self.session.headers["Accept"] = "application/json"
         if server.verify_ssl is False:
             self.session.verify = False
+        pacing = getattr(server, "write_pacing", None)
+        try:
+            self.write_pacer = None if pacing is None else plex_pacer.install(self.session, self.base, **pacing)
+        except ValueError as error:
+            raise Failed(f"Config Error: {server.type_label} {error}")
 
     def _invalidate_persistent_catalogs(self):
         for cache, scope in getattr(self, "_persistent_catalog_caches", {}).values():
@@ -702,6 +712,8 @@ class MediaBrowser(Library):
         logger.secret(self.token)
         self.client = client or MediaBrowserClient(server)
         self.session = self.client.session
+        self.write_pacer = self.client.write_pacer
+        self.pacing_label = server.type_label
         self.client.ensure_user()
         record = select_library(self.client.virtual_folders(), params["name"], server.type_label)
         self.library_record = record
