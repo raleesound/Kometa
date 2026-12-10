@@ -126,7 +126,7 @@ class PlexWritePacer:
 
 
 def library_start(library):
-    """Snapshot a library's pacer before its run, or None for a library without one (Jellyfin, Emby, Silo)."""
+    """Snapshot a library's pacer before its run, or None for a library without one (Silo)."""
     pacer = getattr(library, "write_pacer", None)
     return None if pacer is None else pacer.counters()
 
@@ -137,7 +137,8 @@ def log_library(library, start, log):
     pacer = getattr(library, "write_pacer", None)
     if pacer is None or start is None or not pacer.enabled:
         return
-    log(f"Plex write pacing: {pacer.summary(since=start)}")
+    label = getattr(library, "pacing_label", "Plex")
+    log(f"{label} write pacing: {pacer.summary(since=start)}")
 
 
 def _host_key(url):

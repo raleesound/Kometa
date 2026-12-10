@@ -36,6 +36,11 @@ media_servers:
     url: <<JELLYFIN_URL>>
     token: <<JELLYFIN_TOKEN>>
     timeout: 60
+    # Write pacing (modules/plex_pacer.py, same knobs as the Plex block): >=1s between writes, a gap of 2x a slow
+    # write's own duration while Jellyfin is slow, doubled per failure. Raise write_delay if a run loads Jellyfin.
+    write_delay: 1
+    write_slow_threshold: 1
+    write_backoff_factor: 2
     # collection_scope: shared   # default. Plexyfin merges same-named Movies+TV boxes into one;
     #                            # shared keeps that (IMDb Top 250, IMDb Popular, HBO ...).
 
