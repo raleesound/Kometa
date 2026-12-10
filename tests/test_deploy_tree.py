@@ -209,3 +209,39 @@ def test_jf_once_refuses_no_args():
     text = (DEPLOY / "jf-once.sh").read_text(encoding="utf-8")
     guard = text.index("if [[ $# -eq 0 ]]")
     assert guard < text.index("docker run")
+
+
+def _times_check(plex, jf, gap=None):
+    env = {"PATH": "/usr/bin:/bin", "KOMETA_TIMES": plex, "KOMETA_TIMES_JF": jf}
+    if gap is not None:
+        env["JF_MIN_GAP_MINUTES"] = str(gap)
+    cmd = f'source "{DEPLOY / "jf-preflight.sh"}"; jf_times_check'
+    return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=False, env=env)  # nosec B603 B607
+
+
+@pytest.mark.parametrize(
+    ("plex", "jf", "ok"),
+    [
+        ("08:00,18:00", "08:00", False),  # 12-10: both at 08:00, Letterboxd refused list loads
+        ("08:00,18:00", "06:30", False),  # 90 min before the Plex run still overlaps it
+        ("08:00,18:00", "03:00", True),  # the default
+        ("08:00,23:30", "01:00", False),  # 90 min after 23:30, across midnight
+        ("08:00,18:00", "13:00", True),
+    ],
+)
+def test_jf_times_must_clear_the_plex_runs(plex, jf, ok):
+    result = _times_check(plex, jf)
+    assert (result.returncode == 0) is ok, result.stderr
+    if not ok:
+        assert "within 180 min of the Plex run" in result.stderr
+
+
+def test_jf_times_rejects_malformed_and_honours_gap():
+    assert "expected HH:MM" in _times_check("08:00", "3am").stderr
+    assert _times_check("08:00", "07:00", gap=30).returncode == 0
+
+
+def test_deploy_runs_the_times_check():
+    text = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    assert "jf_times_check" in text
+    assert 'KOMETA_TIMES_JF="${KOMETA_TIMES_JF:-03:00}"' in text
