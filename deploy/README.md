@@ -133,7 +133,9 @@ exactly what it did before.
 `.env` keys:
 
 - `CONFIG_DIR_JF` — the Jellyfin run's own `/config` dir (not `CONFIG_DIR`). Opts in.
-- `KOMETA_TIMES_JF` — scheduled run times, default `08:00` (host `TZ`).
+- `KOMETA_TIMES_JF` — scheduled run times, default `03:00` (host `TZ`). Each must start at
+  least `JF_MIN_GAP_MINUTES` (default 180) from every `KOMETA_TIMES` start: both runs
+  scrape Letterboxd, and started together the second one gets list loads refused.
 - `JF_ENV_FILE` — secrets file, default `.env.jf` next to `deploy.sh`.
 
 `.env.jf` must be mode 0600 and define `KOMETA_JELLYFIN_URL`, `KOMETA_JELLYFIN_TOKEN`,

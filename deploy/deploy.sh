@@ -66,7 +66,7 @@ require_idle() {
 # kometa-jf (the Jellyfin run) is opt-in: it exists only when CONFIG_DIR_JF is set
 # in .env. Unset or empty, nothing below changes what this script does for Plex.
 CONFIG_DIR_JF="${CONFIG_DIR_JF:-}"
-KOMETA_TIMES_JF="${KOMETA_TIMES_JF:-08:00}"
+KOMETA_TIMES_JF="${KOMETA_TIMES_JF:-03:00}"
 JF_ENABLED=0
 RUN_LOCK_JF=""
 if [[ -n "$CONFIG_DIR_JF" ]]; then
@@ -123,6 +123,7 @@ if [[ "$JF_ENABLED" == "1" ]]; then
   # shellcheck source-path=SCRIPTDIR source=jf-preflight.sh
   source ./jf-preflight.sh
   jf_preflight
+  jf_times_check
 else
   echo "kometa-jf: CONFIG_DIR_JF unset, skipping"
 fi
