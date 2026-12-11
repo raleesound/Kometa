@@ -1,0 +1,310 @@
+# 🎄 Christmas Episodes: single Christmas/holiday episodes from the Shows library.
+#
+# Knob file. Add an episode: one `tvdb_episode: <series tvdb id>_<season>_<episode>` line
+# in `text:` (the numbers are Jellyfin's own season/episode numbers, so the line always
+# lands on the episode you see in the app). Remove one: delete its line and add it to the
+# EXCLUDED block below with a one-word reason, so the next sweep doesn't re-add it.
+#
+# Seeded 2026-12-11 from a sweep of every owned episode's title and overview, the borderline
+# ones read one by one, plus IMDb's `christmas-episode` keyword (lines marked imdb-keyword).
+# The keyword is NOT a live builder: of the 161 owned episodes IMDb tags, 37 are only set in
+# December (whole Hawkeye season, The Wire, SNL December hosts) and are logged at the bottom.
+
+collections:
+  🎄 Christmas Episodes:
+    builder_level: episode
+    sort_title: "!00_Christmas Episodes"
+    schedule: range(11/01-01/10)
+    delete_not_scheduled: true
+    sync_mode: sync
+    collection_order: custom
+    visible_home: true
+    visible_shared: true
+    summary: Christmas and holiday episodes from the shows in the library.
+    url_poster: https://raw.githubusercontent.com/Kometa-Team/Default-Images/master/seasonal/christmas.jpg
+    text: |
+      tvdb_episode: 79488_2_9  # 30 Rock S02E09 Ludachristmas
+      tvdb_episode: 79488_3_6  # 30 Rock S03E06 Christmas Special
+      tvdb_episode: 79488_4_8  # 30 Rock S04E08 Secret Santa
+      tvdb_episode: 79488_5_10  # 30 Rock S05E10 Christmas Attack Zone
+      tvdb_episode: 393155_1_9  # Acapulco S01E09 The Most Wonderful Time of the Year
+      tvdb_episode: 152831_3_19  # Adventure Time S03E19 Holly Jolly Secrets (1)
+      tvdb_episode: 250487_2_8  # American Horror Story S02E08 Unholy Night
+      tvdb_episode: 79668_3_16  # Anthony Bourdain: No Reservations S03E16 Holiday Special
+      tvdb_episode: 79668_6_26  # Anthony Bourdain: No Reservations S06E26 Holiday Special
+      tvdb_episode: 72173_2_6  # Arrested Development S02E06 Afternoon Delight
+      tvdb_episode: 76168_1_38  # Batman: The Animated Series S01E38 Christmas with the Joker
+      tvdb_episode: 403294_2_6  # The Bear S02E06 Fishes
+      tvdb_episode: 353546_1_52  # Bluey S01E52 Verandah Santa
+      tvdb_episode: 353546_2_51  # Bluey S02E51 Christmas Swim
+      tvdb_episode: 194031_3_9  # Bob's Burgers S03E09 Bob Rest Ye Merry Gentle-Mannequins
+      tvdb_episode: 194031_4_8  # Bob's Burgers S04E08 Christmas in the Car
+      tvdb_episode: 194031_5_6  # Bob's Burgers S05E06 Father of the Bob
+      tvdb_episode: 194031_6_5  # Bob's Burgers S06E05 Nice-Capades
+      tvdb_episode: 194031_7_7  # Bob's Burgers S07E07 The Last Gingerbread House on the Left
+      tvdb_episode: 194031_8_6  # Bob's Burgers S08E06 The Bleakening (1) / The Bleakening (2)
+      tvdb_episode: 194031_9_10  # Bob's Burgers S09E10 Better Off Sled
+      tvdb_episode: 194031_10_10  # Bob's Burgers S10E10 Have Yourself a Maily Linda Christmas
+      tvdb_episode: 194031_11_10  # Bob's Burgers S11E10 Yachty or Nice
+      tvdb_episode: 194031_12_10  # Bob's Burgers S12E10 Gene's Christmas Break
+      tvdb_episode: 194031_13_10  # Bob's Burgers S13E10 The Plight Before Christmas
+      tvdb_episode: 194031_14_10  # Bob's Burgers S14E10 The Nightmare 2 Days Before Christmas
+      tvdb_episode: 194031_15_9  # Bob's Burgers S15E09 Dog Christmas Day After Afternoon
+      tvdb_episode: 194031_16_9  # Bob's Burgers S16E09 It's a Stunterful Life [Christmas]
+      tvdb_episode: 269586_1_11  # Brooklyn Nine-Nine S01E11 Christmas
+      tvdb_episode: 269586_3_10  # Brooklyn Nine-Nine S03E10 Yippie Kayak
+      tvdb_episode: 269586_4_10  # Brooklyn Nine-Nine S04E10 Captain Latvia
+      tvdb_episode: 80348_2_11  # Chuck S02E11 Chuck Versus Santa Claus
+      tvdb_episode: 80348_5_7  # Chuck S05E07 Chuck Versus the Santa Suit
+      tvdb_episode: 94571_1_12  # Community S01E12 Comparative Religion
+      tvdb_episode: 94571_2_11  # Community S02E11 Abed's Uncontrollable Christmas
+      tvdb_episode: 94571_3_10  # Community S03E10 Regional Holiday Music
+      tvdb_episode: 94571_4_10  # Community S04E10 Intro to Knots
+      tvdb_episode: 261511_2_12  # Daniel Tiger's Neighborhood S02E12 Daniel's Winter Adventure / Neighborhood Nutcracker
+      tvdb_episode: 83044_1_3  # Dekalog S01E03 Dekalog: Three
+      tvdb_episode: 449991_0_4  # Doctor Who S00E04 The Church on Ruby Road
+      tvdb_episode: 449991_0_5  # Doctor Who S00E05 Joy to the World
+      tvdb_episode: 71355_1_12  # The Drew Carey Show S01E12 Isomers Have Distinct Characteristics
+      tvdb_episode: 71355_4_13  # The Drew Carey Show S04E13 Drew's Holiday Punch
+      tvdb_episode: 71355_6_11  # The Drew Carey Show S06E11 Fetal Attraction
+      tvdb_episode: 476594_1_9  # Eternally Yours S01E09 Merry Cursemas
+      tvdb_episode: 348820_1_31  # Fancy Nancy S01E31 Nancy and the Nice List
+      tvdb_episode: 281053_3_4  # Fixer Upper S03E04 A Home Away From Home for the Holidays
+      tvdb_episode: 79168_2_9  # Friends S02E09 The One with Phoebe's Dad
+      tvdb_episode: 79168_3_10  # Friends S03E10 The One Where Rachel Quits
+      tvdb_episode: 79168_6_10  # Friends S06E10 The One with the Routine
+      tvdb_episode: 79168_9_10  # Friends S09E10 The One with Christmas in Tulsa
+      tvdb_episode: 70500_2_9  # Full House S02E09 Our Very First Christmas Show
+      tvdb_episode: 70500_6_12  # Full House S06E12 A Very Tanner Christmas
+      tvdb_episode: 70500_8_11  # Full House S08E11 Arrest Ye Merry Gentlemen
+      tvdb_episode: 73871_2_8  # Futurama S02E08 Xmas Story
+      tvdb_episode: 73871_4_2  # Futurama S04E02 A Tale of Two Santas
+      tvdb_episode: 73871_6_13  # Futurama S06E13 The Futurama Holiday Spectacular
+      tvdb_episode: 73871_8_6  # Futurama S08E06 I Know What You Did Next Xmas
+      tvdb_episode: 391183_6_1  # Gabby's Dollhouse S06E01 A CAT-Tabulous Christmas
+      tvdb_episode: 391183_8_7  # Gabby's Dollhouse S08E07 The Mermaid Christmas Cruise
+      tvdb_episode: 353887_2_10  # The Great North S02E10 Dip The Halls Adventure
+      tvdb_episode: 353887_3_10  # The Great North S03E10 Xmas With the Skanks Adventure
+      tvdb_episode: 274453_31_4  # Guy's Grocery Games S31E04 Holiday Hustle
+      tvdb_episode: 367146_1_6  # Hawkeye S01E06 So This Is Christmas?
+      tvdb_episode: 75760_2_11  # How I Met Your Mother S02E11 How Lily Stole Christmas
+      tvdb_episode: 75760_4_11  # How I Met Your Mother S04E11 Little Minnesota
+      tvdb_episode: 75760_7_12  # How I Met Your Mother S07E12 Symphony of Illumination
+      tvdb_episode: 75760_8_11  # How I Met Your Mother S08E11 The Final Page (1)
+      tvdb_episode: 75760_8_12  # How I Met Your Mother S08E12 The Final Page (2)
+      tvdb_episode: 430540_4_6  # How Not to Draw S04E06 How NOT to Draw
+      tvdb_episode: 430540_5_5  # How Not to Draw S05E05 Wayne and Lanny
+      tvdb_episode: 75805_6_13  # It's Always Sunny in Philadelphia S06E13 A Very Sunny Christmas
+      tvdb_episode: 75805_18_8  # It's Always Sunny in Philadelphia S18E08 Mac and Dennis Tear Their ACLs
+      tvdb_episode: 70994_1_12  # M*A*S*H S01E12 Dear Dad
+      tvdb_episode: 70994_7_14  # M*A*S*H S07E14 Dear Sis
+      tvdb_episode: 70994_9_5  # M*A*S*H S09E05 Death Takes a Holiday
+      tvdb_episode: 70994_10_9  # M*A*S*H S10E09 'Twas the Day after Christmas
+      tvdb_episode: 71416_3_13  # The Magic School Bus S03E13 Holiday Special
+      tvdb_episode: 123721_2_6  # Miranda S02E06 The Perfect Christmas
+      tvdb_episode: 123721_3_1  # Miranda S03E01 It Was Panning
+      tvdb_episode: 95011_1_10  # Modern Family S01E10 Undeck the Halls
+      tvdb_episode: 95011_3_10  # Modern Family S03E10 Express Christmas
+      tvdb_episode: 95011_5_10  # Modern Family S05E10 The Old Man & the Tree
+      tvdb_episode: 95011_7_9  # Modern Family S07E09 White Christmas
+      tvdb_episode: 95011_10_10  # Modern Family S10E10 Stuck in a Moment
+      tvdb_episode: 95011_11_9  # Modern Family S11E09 The Last Christmas
+      tvdb_episode: 212171_2_11  # My Little Pony: Friendship Is Magic S02E11 Hearth's Warming Eve
+      tvdb_episode: 212171_5_20  # My Little Pony: Friendship Is Magic S05E20 Hearthbreakers
+      tvdb_episode: 212171_6_8  # My Little Pony: Friendship Is Magic S06E08 A Hearth's Warming Tail
+      tvdb_episode: 74806_3_21  # Mystery Science Theater 3000 S03E21 Santa Claus Conquers the Martians
+      tvdb_episode: 74806_5_21  # Mystery Science Theater 3000 S05E21 Santa Claus
+      tvdb_episode: 248682_1_9  # New Girl S01E09 The 23rd
+      tvdb_episode: 248682_2_11  # New Girl S02E11 Santa
+      tvdb_episode: 248682_4_11  # New Girl S04E11 LAXmas
+      tvdb_episode: 248682_6_10  # New Girl S06E10 Christmas Eve Eve
+      tvdb_episode: 450093_3_9  # Nobody Wants This S03E09 Last Christmas
+      tvdb_episode: 73244_2_10  # The Office S02E10 Christmas Party
+      tvdb_episode: 73244_3_10  # The Office S03E10 A Benihana Christmas
+      tvdb_episode: 73244_5_10  # The Office S05E10 Moroccan Christmas
+      tvdb_episode: 73244_6_12  # The Office S06E12 Secret Santa
+      tvdb_episode: 73244_7_11  # The Office S07E11 Classy Christmas / Ultimatum
+      tvdb_episode: 73244_8_10  # The Office S08E10 Christmas Wishes
+      tvdb_episode: 73244_9_9  # The Office S09E09 Dwight Christmas
+      tvdb_episode: 84912_2_12  # Parks and Recreation S02E12 Christmas Scandal
+      tvdb_episode: 84912_4_10  # Parks and Recreation S04E10 Citizen Knope
+      tvdb_episode: 325978_1_39  # Puppy Dog Pals S01E39 A Very Pug Christmas / The Latke Kerfuffle
+      tvdb_episode: 325978_2_13  # Puppy Dog Pals S02E13 A Santa for Bob / Snowman Secret Service
+      tvdb_episode: 325978_3_7  # Puppy Dog Pals S03E07 Elves for a Day! / The Dreidel Dilemma
+      tvdb_episode: 325978_4_5  # Puppy Dog Pals S04E05 A Christmas Mission in Toyland / Nine Lights Tonight
+      tvdb_episode: 275274_1_3  # Rick and Morty S01E03 Anatomy Park
+      tvdb_episode: 275274_6_10  # Rick and Morty S06E10 Ricktional Mortpoon's Rickmas Mortcation
+      tvdb_episode: 85002_3_2  # RuPaul's Drag Race S03E02 The Queen Who Mopped Xmas
+      tvdb_episode: 76177_1_8  # Saturday Night Live S01E08 Candice Bergen with Martha Reeves and The Stylistics
+      tvdb_episode: 76177_2_10  # Saturday Night Live S02E10 Candice Bergen/Frank Zappa
+      tvdb_episode: 76177_3_7  # Saturday Night Live S03E07 Mary Kay Place/Willie Nelson
+      tvdb_episode: 76177_3_8  # Saturday Night Live S03E08 Mrs. Miskel Spillman/Elvis Costello and the Attractions
+      tvdb_episode: 76177_4_9  # Saturday Night Live S04E09 Elliott Gould/Peter Tosh with Mick Jagger
+      tvdb_episode: 76177_5_8  # Saturday Night Live S05E08 Ted Knight/Desmond Child and Rouge
+      tvdb_episode: 76177_6_5  # Saturday Night Live S06E05 David Carradine/Linda Ronstadt/Cast of 'The Pirates of Penzance'
+      tvdb_episode: 76177_7_8  # Saturday Night Live S07E08 Bill Murray/The Spinners, Yale Whiffenpoofs
+      tvdb_episode: 76177_8_9  # Saturday Night Live S08E09 Eddie Murphy/Lionel Richie
+      tvdb_episode: 76177_9_18  # Saturday Night Live S09E18 Barry Bostwick/Spinal Tap
+      tvdb_episode: 76177_10_9  # Saturday Night Live S10E09 Eddie Murphy/The Honeydrippers
+      tvdb_episode: 76177_15_7  # Saturday Night Live S15E07 John Goodman/k.d. lang & The Reclines
+      tvdb_episode: 76177_15_8  # Saturday Night Live S15E08 Robert Wagner/Linda Ronstadt & Aaron Neville
+      tvdb_episode: 76177_15_9  # Saturday Night Live S15E09 Andie MacDowell/Tracy Chapman
+      tvdb_episode: 76177_15_17  # Saturday Night Live S15E17 Corbin Bernsen/Smithereens
+      tvdb_episode: 76177_16_8  # Saturday Night Live S16E08 Tom Hanks/Edie Brickell and New Bohemians
+      tvdb_episode: 76177_16_9  # Saturday Night Live S16E09 Dennis Quaid/Neville Brothers
+      tvdb_episode: 76177_22_8  # Saturday Night Live S22E08 Martin Short/No Doubt
+      tvdb_episode: 76177_23_8  # Saturday Night Live S23E08 Nathan Lane/Metallica
+      tvdb_episode: 76177_23_9  # Saturday Night Live S23E09 Helen Hunt/Hanson
+      tvdb_episode: 76177_27_8  # Saturday Night Live S27E08 Hugh Jackman/Mick Jagger
+      tvdb_episode: 76177_32_8  # Saturday Night Live S32E08 Annette Bening/Gwen Stefani, Akon
+      tvdb_episode: 76177_35_10  # Saturday Night Live S35E10 James Franco / Muse
+      tvdb_episode: 76177_36_10  # Saturday Night Live S36E10 Jeff Bridges/Eminem & Lil Wayne
+      tvdb_episode: 76177_37_10  # Saturday Night Live S37E10 Jimmy Fallon/Michael Bublé
+      tvdb_episode: 76177_39_8  # Saturday Night Live S39E08 Paul Rudd/One Direction
+      tvdb_episode: 76177_39_9  # Saturday Night Live S39E09 John Goodman/Kings of Leon
+      tvdb_episode: 76177_39_10  # Saturday Night Live S39E10 Jimmy Fallon/Justin Timberlake
+      tvdb_episode: 76177_40_9  # Saturday Night Live S40E09 Martin Freeman with Charli XCX
+      tvdb_episode: 76177_40_10  # Saturday Night Live S40E10 Amy Adams with One Direction
+      tvdb_episode: 76177_41_9  # Saturday Night Live S41E09 Tina Fey and Amy Poehler with Bruce Springsteen and the E-Street Band
+      tvdb_episode: 465690_2_10  # Scrubs S02E10 My Wonderful Life
+      tvdb_episode: 79169_3_12  # Seinfeld S03E12 The Red Dot
+      tvdb_episode: 79169_4_13  # Seinfeld S04E13 The Pick
+      tvdb_episode: 79169_6_10  # Seinfeld S06E10 The Race
+      tvdb_episode: 79169_9_10  # Seinfeld S09E10 The Strike
+      tvdb_episode: 76648_6_3  # Sex and the City S06E03 The Perfect Present
+      tvdb_episode: 71663_1_1  # The Simpsons S01E01 Simpsons Roasting on an Open Fire
+      tvdb_episode: 71663_7_11  # The Simpsons S07E11 Marge Be Not Proud
+      tvdb_episode: 71663_9_10  # The Simpsons S09E10 Miracle on Evergreen Terrace
+      tvdb_episode: 75299_3_10  # The Sopranos S03E10 To Save Us All from Satan's Power
+      tvdb_episode: 75299_6_12  # The Sopranos S06E12 Kaisha
+      tvdb_episode: 75897_1_9  # South Park S01E09 Mr. Hankey, the Christmas Poo
+      tvdb_episode: 75897_2_16  # South Park S02E16 Merry Christmas Charlie Manson!
+      tvdb_episode: 75897_3_15  # South Park S03E15 Mr. Hankey's Christmas Classics
+      tvdb_episode: 75897_4_17  # South Park S04E17 A Very Crappy Christmas
+      tvdb_episode: 75897_6_17  # South Park S06E17 Red Sleigh Down
+      tvdb_episode: 75897_7_15  # South Park S07E15 It's Christmas in Canada
+      tvdb_episode: 75897_8_14  # South Park S08E14 Woodland Critter Christmas
+      tvdb_episode: 75897_28_5  # South Park S28E05 The Crap Out
+      tvdb_episode: 404491_1_23  # Spidey and His Amazing Friends S01E23 A Very Spidey Christmas
+      tvdb_episode: 404491_2_16  # Spidey and His Amazing Friends S02E16 Merry Spidey Christmas
+      tvdb_episode: 404491_3_49  # Spidey and His Amazing Friends S03E49 Moon Girl and the Dino Dilemma / Hulk's Squirrley Switch / A Snow Day 
+      tvdb_episode: 404491_4_27  # Spidey and His Amazing Friends S04E27 The Candlelight Christmas Walk / The Santa Trap
+      tvdb_episode: 404491_5_21  # Spidey and His Amazing Friends S05E21 A Very Symbie Christmas / Squirrel Girl's Arctic Adventure
+      tvdb_episode: 75886_2_9  # SpongeBob SquarePants S02E09 Christmas Who? / Dying for Pie
+      tvdb_episode: 420658_1_19  # Star Wars: Young Jedi Adventures S01E19 Life Day / Raxlo Strikes Back
+      tvdb_episode: 420658_2_9  # Star Wars: Young Jedi Adventures S02E09 The Missing Life Day Feast / The Lost Treasure of Tenoo
+      tvdb_episode: 429136_1_46  # SuperKitties S01E46 Merry Mousemas
+      tvdb_episode: 429136_3_17  # SuperKitties S03E17 Kittydale Christmas Tree / Skating Buddies
+      tvdb_episode: 78901_3_8  # Supernatural S03E08 A Very Supernatural Christmas
+      tvdb_episode: 73029_1_1  # Tales from the Crypt S01E01 The Man Who Was Death / And All Through the House / Dig That Cat... He
+      tvdb_episode: 383203_2_4  # Ted Lasso S02E04 Carol of the Bells
+      tvdb_episode: 73787_1_12  # That '70s Show S01E12 The Best Christmas Ever
+      tvdb_episode: 73787_3_9  # That '70s Show S03E09 Hyde's Christmas Rager
+      tvdb_episode: 73787_4_12  # That '70s Show S04E12 An Eric Forman Christmas
+      tvdb_episode: 73787_6_7  # That '70s Show S06E07 Christmas
+      tvdb_episode: 73787_7_11  # That '70s Show S07E11 Winter
+      tvdb_episode: 335717_2_41  # Vampirina S02E41 A Gargoyle Carol / Deliver-eeek!
+      tvdb_episode: 74873_3_2  # The Vicar of Dibley S03E02 Winter
+      tvdb_episode: 79377_1_31  # Wonder Pets! S01E31 Save the Reindeer!
+      tvdb_episode: 79377_2_31  # Wonder Pets! S02E31 Save the Nutcracker! / Join the Circus
+      tvdb_episode: 77398_5_6  # The X-Files S05E06 Christmas Carol (1)
+      tvdb_episode: 77398_6_6  # The X-Files S06E06 How the Ghosts Stole Christmas
+      tvdb_episode: 77799_2_9  # Xena: Warrior Princess S02E09 A Solstice Carol
+
+# EXCLUDED (matched the sweep, read, not a Christmas episode). <reason>: <episode>
+#   snow: Alphablocks S03E02 Snowman
+#   passing: Anthony Bourdain: Parts Unknown S07E01 Manila, Philippines
+#   notholiday: Batman: The Animated Series S03E06 Harley's Holiday
+#   passing: The Creep Tapes S02E05 NICK
+#   notholiday: Curious George S02E18 The Magic Garden
+#   passing: Dekalog S01E01 Dekalog: One
+#   passing: Dexter: New Blood S01E09 The Family Business
+#   passing: Doctor Who S01E07 The Legend of Ruby Sunday (1)
+#   passing: The Drew Carey Show S06E03 Drew's Inheritance
+#   passing: The Drew Carey Show S08E20 Lewis, You Can Drive My Car
+#   passing: The Drew Carey Show S08E22 A Means to an End
+#   passing: Farscape S04E13 Terra Firma (3)
+#   notholiday: Father Ted S02E01 Hell
+#   notholiday: Father Ted S03E04 The Mainland
+#   passing: The Four Seasons S02E07 Trento
+#   thanksgiving: Friends S04E08 The One with Chandler in a Box
+#   notholiday: Friends S07E01 The One with Monica's Thunder / The One with Rachel's Book /
+#   passing: Full House S03E14 Misadventures in Babysitting
+#   notholiday: Gabby's Dollhouse S02E05 Pete the Polar Bear
+#   snow: Gabby's Dollhouse S08E02 Snow Cruise
+#   passing: The Great British Bake Off S04E02 Bread
+#   notholiday: The Great British Bake Off S16E01 Cake Week
+#   notholiday: The Great British Bake Off S16E07 Meringue Week
+#   notholiday: The Great Celebrity Bake Off for Stand Up To Cancer S07E05 Joe Locke, Rev Richard Coles, Adam Hills, Sara Cox
+#   notholiday: How It's Made S05E09 Sulkies, Bagpipes, Yule Logs, Fishing Lures
+#   notholiday: How It's Made S11E06 Cine Cameras, Glass Christmas Ornaments, Giant Tires
+#   newyear: Louie S03E13 New Year's Eve
+#   notholiday: Miranda S01E04 Holiday
+#   newyear: Modern Family S04E11 New Year's Eve
+#   newyear: Modern Family S08E10 Ringmaster Keifth
+#   passing: Mr Inbetween S02E05 Can't Save You
+#   passing: Mr. Robot S04E01 401 Unauthorized
+#   passing: Mr. Robot S04E05 405 Method Not Allowed
+#   passing: Mr. Robot S04E06 406 Not Acceptable
+#   notholiday: Mystery Science Theater 3000 S06E13 San Francisco International
+#   notholiday: Mystery Science Theater 3000 S08E04 The Deadly Mantis
+#   notholiday: Nautilus S01E08 The Tipping Point
+#   notholiday: Puppy Dog Pals S05E29 The Pumpkin King / The Elf Who Halloween’d
+#   notholiday: RuPaul's Drag Race S11E02 Good God Girl, Get Out
+#   bandname: Saturday Night Live S37E15 Maya Rudolph/Sleigh Bells
+#   notholiday: Saturday Night Live S40E21 Louis C.K. with Rihanna
+#   passing: Sister Wives S16E05 The Year of Release
+#   thanksgiving: Spidey and His Amazing Friends S02E15 Halted Holiday
+#   notholiday: Star Trek: The Next Generation S03E19 Captain's Holiday
+#   notholiday: Stargate SG-1 S02E17 Holiday
+#   notholiday: Supernatural S04E15 Death Takes a Holiday
+#   notholiday: Supernatural S06E09 Clap Your Hands If You Believe...
+#   notholiday: Supernatural S15E14 Last Holiday
+#   notholiday: Taskmaster S04E01 A Fat Bald White Man
+#   notholiday: Taskmaster S04E04 Friendship Is Truth
+#   notholiday: Taskmaster S04E05 Meat
+#   notholiday: Taskmaster S04E08 Tony Three Pies
+#   passing: Taskmaster S10E05 I Hate Your Trainers
+#   notholiday: Taskmaster: Champion of Champions S01E01 Champion of Champions 2017 : Wiley Giraffe Blower
+#   notholiday: The Three Stooges S14E01 Half-Wits Holiday
+#   notholiday: Wild Kratts S02E24 Desert Elves
+#   notholiday: Wild Kratts S05E01 Mystery of the North Pole Penguin
+
+# IMDb christmas-episode keyword hits NOT added (set in December, not about it):
+#   30 Rock S07E08 My Whole Life Is Thunder
+#   Adventure Time S07E14 The More You Moe, The Moe You Know (1) / The More You Moe, T
+#   Chuck S01E11 Chuck Versus the Crown Vic
+#   The Drew Carey Show S02E11 Lisa Gets Married
+#   The Drew Carey Show S03E12 Vacation
+#   Friends S01E10 The One with the Monkey
+#   Friends S04E10 The One with the Girl from Poughkeepsie
+#   Friends S08E10 The One with Monica's Boots
+#   Friends S08E11 The One with Ross's Step Forward
+#   Hawkeye S01E01 Never Meet Your Heroes
+#   Hawkeye S01E02 Hide and Seek
+#   Hawkeye S01E03 Echoes
+#   Hawkeye S01E04 Partners, Am I Right?
+#   Hawkeye S01E05 Ronin
+#   Modern Family S08E09 Snow Ball
+#   My Little Pony: Friendship Is Magic S08E16 Friendship University
+#   Outlander S03E05 Freedom & Whisky
+#   Parks and Recreation S05E09 Ron and Diane
+#   Pete the Cat S01E09 Sandcastles
+#   Puppy Dog Pals S05E17 Where's Nougat? / A Very Taddy Birthday
+#   Rick and Morty S04E05 Rattlestar Ricklactica
+#   Saturday Night Live S46E09 Kristen Wiig with Dua Lipa
+#   Saturday Night Live S48E08 December 10 - Steve Martin & Martin Short
+#   Saturday Night Live S49E07 December 9 - Adam Driver
+#   Saturday Night Live S49E08 December 16 - Kate McKinnon
+#   Saturday Night Live S51E09 December 20 - Ariana Grande
+#   Seinfeld S07E10 The Gum
+#   Seinfeld S08E10 The Andrea Doria
+#   Spidey and His Amazing Friends S01E12 Not-So-Fun House
+#   Spidey and His Amazing Friends S03E27 Zola's Novel Idea
+#   SpongeBob SquarePants S02E14 Survival of the Idiots
+#   SpongeBob SquarePants S02E25 The Secret Box / Band Geeks
+#   SuperKitties S02E14 Dastardly Dumpster
+#   True Detective S04E04 Night Country: Part 4
+#   Vampirina S01E48 Nanpire and Grandpop the Greats / There's Snow Place Like Ho
+#   The Wire S04E13 Final Grades
+#   The X-Files S05E07 Emily (2)

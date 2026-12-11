@@ -3415,3 +3415,28 @@ def test_jellyfin_rejects_negative_write_delay():
     server = build_media_server("jf", {"type": "jellyfin", "url": "http://media:8096", "token": "token", "write_delay": -1})
     with pytest.raises(Failed, match="write_delay"):
         MediaBrowserClient(server, session=FakeSession([]))
+
+
+def test_show_item_resolves_season_and_episode_by_number_for_episode_builders():
+    from plexapi.exceptions import NotFound
+
+    library = _library(MagicMock())
+    rows = {
+        ("show-1", "Season"): [{"Id": "s1", "Name": "Season 1", "Type": "Season", "IndexNumber": 1}, {"Id": "s2", "Name": "Season 2", "Type": "Season", "IndexNumber": 2}],
+        ("s2", "Episode"): [{"Id": "e9", "Name": "Other", "Type": "Episode", "ParentIndexNumber": 2, "IndexNumber": 9}, {"Id": "e10", "Name": "Christmas Party", "Type": "Episode", "ParentIndexNumber": 2, "IndexNumber": 10}],
+    }
+    calls = []
+
+    def list_children(item, include_type):
+        calls.append((item.ratingKey, include_type))
+        return [MediaBrowserItem(row, library) for row in rows.get((item.ratingKey, include_type), [])]
+
+    library.list_children = list_children
+    show = MediaBrowserItem({"Id": "show-1", "Name": "The Office", "Type": "Series"}, library)
+    assert show.season(season=2).ratingKey == "s2"
+    assert show.episode(season=2, episode=10).ratingKey == "e10"
+    assert ("s2", "Episode") in calls and ("show-1", "Episode") not in calls
+    with pytest.raises(NotFound):
+        show.episode(season=2, episode=11)
+    with pytest.raises(NotFound):
+        show.episode(season=7, episode=1)

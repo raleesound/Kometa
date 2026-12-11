@@ -1,8 +1,7 @@
 ## Kometa config for the Jellyfin run (the Plexyfin replacement).
 ##
-## NOT WIRED IN. Nothing reads this file: deploy.sh does not sync it and no scheduler
-## runs it. The cutover wires it in (see the handover runbook), after Plexyfin's
-## EnableScheduledSync is off. Until then it is a reviewed, lint-checked FILE ONLY.
+## LIVE since the 2026-12-09 cutover: deploy.sh installs it into CONFIG_DIR_JF and the
+## kometa-jf container runs it nightly.
 ##
 ## Secrets: none in this file. `<<NAME>>` is filled from the KOMETA_<NAME> environment
 ## variable (modules/config.py check_next), e.g. KOMETA_JELLYFIN_URL, KOMETA_JELLYFIN_TOKEN,
@@ -144,6 +143,7 @@ libraries:
       template_variables:
         use_lowest: false
     - file: config/tv/tv.yml
+    - file: config/tv/christmas-episodes.yml
     - default: network
       template_variables:
         use_separator: false

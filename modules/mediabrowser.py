@@ -22,6 +22,7 @@ from typing import Any, cast
 from urllib.parse import quote
 
 import requests
+from plexapi.exceptions import NotFound
 
 from modules import plex_pacer, util
 from modules.library import Library
@@ -615,6 +616,21 @@ class MediaBrowserItem(NativeItemMetadata):
 
     def episodes(self):
         return self.library.list_children(self, "Episode")
+
+    def season(self, season=None, title=None):
+        """Plex-shaped lookup used by episode/season-level builders (imdb_id, tvdb_episode, tmdb_episode)."""
+        for child in self.seasons():
+            if (season is not None and child.seasonNumber == int(season)) or (season is None and title and child.title == title):
+                return child
+        raise NotFound(f"{self.title}: Season {season if season is not None else title} not found")
+
+    def episode(self, title=None, season=None, episode=None):
+        if season is None or episode is None:
+            raise NotFound(f"{self.title}: episode lookup needs season and episode numbers")
+        for child in self.library.list_children(self.season(season=season), "Episode"):
+            if child.episodeNumber == int(episode):
+                return child
+        raise NotFound(f"{self.title}: Season {season} Episode {episode} not found")
 
     def editSummary(self, summary):
         self.library.client.update_item(self.ratingKey, {"Overview": summary})
