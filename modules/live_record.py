@@ -177,25 +177,32 @@ def db_path(config_dir):
     return os.path.join(config_dir, DB_NAME)
 
 
-def _set_wal(conn, timeout_ms):
-    # SQLite does not reliably apply the busy handler while two connections race to switch a
-    # brand-new file into WAL, so that one step retries on "locked" until the same deadline.
-    # WAL is persistent: once set, later opens return on the first check.
+def _retry_locked(step, timeout_ms):
+    # SQLite does not reliably apply the busy handler while connections race on a brand-new file
+    # (the WAL switch, and the first BEGIN IMMEDIATE while the WAL index is being set up), so those
+    # steps retry on "locked" until the same deadline the busy timeout would have given them.
     deadline = time.monotonic() + timeout_ms / 1000
     delay = 0.01
     while True:
         try:
-            if str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal":
-                return
-            mode = str(conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]).lower()
-            if mode != "wal":
-                raise sqlite3.OperationalError(f"journal_mode stayed {mode}")
-            return
+            return step()
         except sqlite3.OperationalError as e:
             if "locked" not in str(e) or time.monotonic() >= deadline:
                 raise
             time.sleep(delay)
             delay = min(delay * 2, 0.25)
+
+
+def _set_wal(conn, timeout_ms):
+    # WAL is persistent: once set, later opens return on the first check.
+    def step():
+        if str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal":
+            return
+        mode = str(conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]).lower()
+        if mode != "wal":
+            raise sqlite3.OperationalError(f"journal_mode stayed {mode}")
+
+    _retry_locked(step, timeout_ms)
 
 
 def connect(path, timeout_ms=BUSY_TIMEOUT_MS, log=None, check_same_thread=True):
@@ -208,7 +215,7 @@ def connect(path, timeout_ms=BUSY_TIMEOUT_MS, log=None, check_same_thread=True):
         _set_wal(conn, timeout_ms)
         if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
             # executescript() would commit our BEGIN IMMEDIATE, so run the statements one by one.
-            conn.execute("BEGIN IMMEDIATE")
+            _retry_locked(lambda: conn.execute("BEGIN IMMEDIATE"), timeout_ms)
             try:
                 version = conn.execute("PRAGMA user_version").fetchone()[0]
                 if version in MIGRATIONS:
