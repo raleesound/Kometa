@@ -155,7 +155,7 @@ class DataFile:
         if not translation and file_type == "URL" and (url := parse.urlsplit(file_path)).query:
             # A URL with a query string gets the extension on its path, not glued onto its last query value.
             if not url.path.endswith((".yml", ".yaml")):
-                file_path = parse.urlunsplit(url._replace(path=f"{url.path}.yml"))
+                file_path = url._replace(path=f"{url.path}.yml").geturl()
         elif not translation and not file_path.endswith((".yml", ".yaml")):
             file_path = f"{file_path}.yml"
         if file_type in ["URL", "Git", "Repo"] or (images and file_type == "Default"):
