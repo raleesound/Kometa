@@ -911,11 +911,17 @@ class MediaBrowser(Library):
         payload = {"Studios": [{"Name": name} for name in updated]} if field == "Studios" else {field: updated}
         if field == "Tags" and self.server.type_name == "emby":
             payload["TagItems"] = updated
+        lock_missing = False
         if locked and field in LOCK_FIELDS:
             locked_fields = list(obj.data.get("LockedFields") or [])
             if LOCK_FIELDS[field] not in locked_fields:
                 locked_fields.append(LOCK_FIELDS[field])
+                lock_missing = True
             payload["LockedFields"] = locked_fields
+        # Like Plex: an item already carrying exactly these values (and the lock) is not re-saved, so an
+        # unchanged collection keeps its DateLastSaved/Etag and clients don't re-download it every run.
+        if set(updated) == set(current) and not lock_missing:
+            return ""
         self.client.update_item(obj.ratingKey, payload)
         obj.data.update(payload)
         if field == "Tags":
