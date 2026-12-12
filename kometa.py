@@ -938,12 +938,19 @@ def is_full_run(config):
     return not (any(run_args[key] for key in scoped) or config.requested_files)
 
 
+def stream_only_radarr(config):
+    """True when every Radarr the run's libraries use is stream_only: such a run never acquires, so it owns no exhaustive-* tags to clean up."""
+    radarrs = [library.Radarr for library in getattr(config, "libraries", []) if getattr(library, "Radarr", None)]
+    return bool(radarrs) and all(getattr(radarr, "stream_only", False) for radarr in radarrs)
+
+
 def run_config(config, stats):
     exhaustive_reconcile.forget_run()
     library_status, collections_ran = run_libraries(config)
 
     # #5634 S9c: a full run (never a scoped one) strips exhaustive-* tags no collection in the config owns any more.
-    if is_full_run(config):
+    # A stream_only run (Jellyfin beside Plex on one Radarr) skips it: the exhaustive tags there belong to the run that acquires.
+    if is_full_run(config) and not stream_only_radarr(config):
         exhaustive_reconcile.reconcile(config.config_path, log=logger, record_path=live_record.db_path(config.default_dir))
 
     playlist_status = {}
