@@ -156,7 +156,12 @@ class Requests:
         return YAML(path=path_to_file, check_empty=check_empty, create=create, start_empty=start_empty, read_only=read_only)
 
     def get_yaml(self, url, headers=None, params=None, check_empty=False):
-        response = self.get(url, headers=headers, params=params)
+        # An unreachable host (retries exhausted, refused, timed out) is a Failed like a 404: callers that load a remote collection or template file
+        # skip that one file on Failed, while a RetryError escaped the library's except and ended the whole run.
+        try:
+            response = self.get(url, headers=headers, params=params)
+        except (RequestException, RetryError) as e:
+            raise Failed(f"URL Error: {url} could not be reached ({type(e).__name__})") from e
         if response.status_code == 401:
             raise Failed(f"URL Error: Unauthorized - {url}")
         if response.status_code == 404:

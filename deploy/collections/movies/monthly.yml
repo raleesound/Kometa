@@ -1,7 +1,13 @@
+# The list follows the current month on its own: the letterboxd-bridge serves the list tagged
+# "monthly-watchlist" for this month (last month's until a new one is tagged) as the current_monthly
+# template. If the bridge answers 404 or cannot be reached, this file fails to load and is skipped for
+# the run: the collection is not synced, emptied or deleted.
+external_templates:
+  url: http://10.43.254.65/api/users/thisnames2long/kometa/current-list.yml?tag=monthly-watchlist&template=current_monthly
 collections:
   Rob's Monthly List:
+    template: {name: current_monthly}
     sync_mode: sync
     sort_title: "!029_robs_monthly_list"
-    letterboxd_list: https://letterboxd.com/thisnames2long/list/december-to-dismember-2026/
     file_poster: /config/movies/assets/robs-monthly-list.png
     radarr_add_missing: true
