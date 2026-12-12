@@ -3440,3 +3440,29 @@ def test_show_item_resolves_season_and_episode_by_number_for_episode_builders():
         show.episode(season=2, episode=11)
     with pytest.raises(NotFound):
         show.episode(season=7, episode=1)
+
+
+def test_jellyfin_edit_tags_skips_the_save_when_nothing_changes():
+    # Re-saving an unchanged collection bumps its DateLastSaved/Etag, so every client re-downloads it.
+    data = {"Id": "box-1", "Name": "MGM", "Type": "BoxSet", "Tags": ["Studio", "Kometa"], "LockedFields": ["Tags"]}
+    session = FakeSession([])
+    library = _library(MediaBrowserClient(_server("jellyfin"), session=session), kind="jellyfin")
+    item = MediaBrowserItem(dict(data), library)
+    assert library.edit_tags("label", item, add_tags=["Kometa"], do_print=False) == ""
+    assert library.edit_tags("label", item, sync_tags=["Kometa", "Studio"], do_print=False) == ""
+    assert session.calls == []
+
+
+def test_jellyfin_edit_tags_still_saves_a_missing_lock_or_a_changed_tag():
+    data = {"Id": "box-1", "Name": "MGM", "Type": "Movie", "Tags": ["Studio", "Kometa"], "LockedFields": []}
+    # update_item reads the item, then posts it: two responses per save.
+    session = FakeSession([FakeResponse(dict(data)) for _ in range(4)])
+    library = _library(MediaBrowserClient(_server("jellyfin"), session=session), kind="jellyfin")
+    item = MediaBrowserItem(dict(data), library)
+    assert library.edit_tags("label", item, add_tags=["Kometa"], do_print=False) == "Studio, Kometa"
+    assert session.calls[-1]["json"]["LockedFields"] == ["Tags"]
+    calls = len(session.calls)
+    assert library.edit_tags("label", item, add_tags=["Kometa"], do_print=False) == ""
+    assert len(session.calls) == calls
+    assert library.edit_tags("label", item, sync_tags=["Kometa"], do_print=False) == "Kometa"
+    assert session.calls[-1]["json"]["Tags"] == ["Kometa"]
