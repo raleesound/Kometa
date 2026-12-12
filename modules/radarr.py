@@ -53,6 +53,7 @@ class Radarr:
         self.plex_path = params["plex_path"] if params["radarr_path"] and params["plex_path"] else ""
         self.ignore_cache = params["ignore_cache"]
         self.skip_streams = params.get("skip_streams", False)
+        self.stream_only = params.get("stream_only", False)
         self.stream_tag = (params.get("stream_tag") or streams.STREAM_TAG).lower()
         self.stream_limit = params.get("stream_limit", streams.STREAM_LIMIT)
         self.stream_notify_url = params.get("stream_notify_url")

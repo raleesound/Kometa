@@ -114,7 +114,7 @@ def test_kometa_jf_is_opt_in_and_guarded():
     assert "kometa-jf: CONFIG_DIR_JF unset, skipping" in text
     assert "jf_preflight" in text
     preflight = (DEPLOY / "jf-preflight.sh").read_text(encoding="utf-8")
-    for key in ("KOMETA_JELLYFIN_URL", "KOMETA_JELLYFIN_TOKEN", "KOMETA_TMDB_APIKEY", "KOMETA_MDBLIST_APIKEY"):
+    for key in ("KOMETA_JELLYFIN_URL", "KOMETA_JELLYFIN_TOKEN", "KOMETA_TMDB_APIKEY", "KOMETA_MDBLIST_APIKEY", "KOMETA_RADARR_URL", "KOMETA_RADARR_TOKEN"):
         assert key in preflight
     # Both locks are checked before either container is recreated.
     assert 'require_idle "$RUN_LOCK_JF"' in text
@@ -173,7 +173,14 @@ def _preflight(tmp_path, env_lines, jf_dir=None, members=True):
     )
 
 
-GOOD_ENV = ["KOMETA_JELLYFIN_URL=http://jf:8096", "KOMETA_JELLYFIN_TOKEN=tok1", "KOMETA_TMDB_APIKEY=tmdb1", "KOMETA_MDBLIST_APIKEY=mdb1"]
+GOOD_ENV = [
+    "KOMETA_JELLYFIN_URL=http://jf:8096",
+    "KOMETA_JELLYFIN_TOKEN=tok1",
+    "KOMETA_TMDB_APIKEY=tmdb1",
+    "KOMETA_MDBLIST_APIKEY=mdb1",
+    "KOMETA_RADARR_URL=http://radarr:7878",
+    "KOMETA_RADARR_TOKEN=rad1",
+]
 
 
 def test_jf_preflight_accepts_good_env(tmp_path):
@@ -189,7 +196,7 @@ def test_jf_preflight_refuses_plex_config_dir(tmp_path, sub):
 
 
 def test_jf_preflight_refuses_quoted_and_missing_without_values(tmp_path):
-    env = ['KOMETA_JELLYFIN_URL="http://jf:8096"', "KOMETA_JELLYFIN_TOKEN=", "KOMETA_TMDB_APIKEY=tmdb1", "KOMETA_MDBLIST_APIKEY=mdb1"]
+    env = ['KOMETA_JELLYFIN_URL="http://jf:8096"', "KOMETA_JELLYFIN_TOKEN=", *GOOD_ENV[2:]]
     r = _preflight(tmp_path, env)
     assert r.returncode == 1
     assert "KOMETA_JELLYFIN_TOKEN" in r.stderr
@@ -197,6 +204,13 @@ def test_jf_preflight_refuses_quoted_and_missing_without_values(tmp_path):
     assert r.returncode == 1
     assert "quotes the value of: KOMETA_JELLYFIN_URL" in r.stderr
     assert "jf:8096" not in r.stderr and "tmdb1" not in r.stderr
+
+
+def test_jf_preflight_requires_the_stream_fill_radarr(tmp_path):
+    r = _preflight(tmp_path, GOOD_ENV[:4])
+    assert r.returncode == 1
+    assert "KOMETA_RADARR_URL KOMETA_RADARR_TOKEN" in r.stderr
+    assert "radarr:7878" not in r.stderr
 
 
 def test_jf_preflight_refuses_empty_members(tmp_path):

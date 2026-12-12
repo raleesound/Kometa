@@ -89,6 +89,7 @@ collections:
     visible_home: true
     visible_shared: true
     radarr_add_missing: true
+    radarr_skip_streams: false   # Jellyfin: streams fill this one first (the JF radarr block has skip_streams: true); Plex ignores it
     summary: Christmas film is a genre that revolves around the plot involving Christmas.
     letterboxd_list:
       - https://letterboxd.com/ryukiation/list/christmas/

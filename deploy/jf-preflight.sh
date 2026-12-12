@@ -19,7 +19,7 @@ jf_preflight() {
     echo "FATAL: ${JF_ENV_FILE} must be mode 0600 (it holds a Jellyfin token and API keys)" >&2
     exit 1
   fi
-  for key in KOMETA_JELLYFIN_URL KOMETA_JELLYFIN_TOKEN KOMETA_TMDB_APIKEY KOMETA_MDBLIST_APIKEY; do
+  for key in KOMETA_JELLYFIN_URL KOMETA_JELLYFIN_TOKEN KOMETA_TMDB_APIKEY KOMETA_MDBLIST_APIKEY KOMETA_RADARR_URL KOMETA_RADARR_TOKEN; do
     if ! grep -q "^${key}=." "$JF_ENV_FILE"; then
       missing+=" ${key}"
     elif grep -qE "^${key}=[\"']" "$JF_ENV_FILE"; then
