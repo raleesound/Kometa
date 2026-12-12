@@ -6,6 +6,7 @@ import os
 import re
 import unicodedata
 from datetime import datetime
+from urllib import parse
 
 from plexapi.exceptions import BadRequest, NotFound, Unauthorized
 from requests.exceptions import RequestException
@@ -151,7 +152,11 @@ class DataFile:
                 file_path = file_path[:-4]
             elif file_path.endswith(".yaml"):
                 file_path = file_path[:-5]
-        if not translation and not file_path.endswith((".yml", ".yaml")):
+        if not translation and file_type == "URL" and (url := parse.urlsplit(file_path)).query:
+            # A URL with a query string gets the extension on its path, not glued onto its last query value.
+            if not url.path.endswith((".yml", ".yaml")):
+                file_path = url._replace(path=f"{url.path}.yml").geturl()
+        elif not translation and not file_path.endswith((".yml", ".yaml")):
             file_path = f"{file_path}.yml"
         if file_type in ["URL", "Git", "Repo"] or (images and file_type == "Default"):
             if file_type == "Repo" and not self.config.custom_repo:

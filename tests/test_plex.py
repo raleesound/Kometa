@@ -2557,3 +2557,27 @@ def test_get_ratings_sorts_rotten_tomatoes_critic_and_audience_scores(ratings, e
     assert result["plex_imdb"] == 8.7
     assert result["plex_tomatoes"] == expected_critic
     assert result["plex_tomatoesaudience"] == expected_audience
+
+
+def test_collection_file_that_fails_to_load_is_skipped_not_emptied(monkeypatch):
+    """A collection file whose external template 404s or cannot be reached raises Failed while loading: the file is recorded as
+    incomplete and none of its collections are run, so nothing can sync it empty or delete it below its minimum."""
+    import modules.library as library_module
+
+    entry = ("File", "monthly.yml", {}, ["item-art"])
+    monkeypatch.setattr(library_module, "MetadataFile", MagicMock(side_effect=Failed("URL Error: No file found at http://bridge/x")))
+    monkeypatch.setattr(library_module, "logger", MagicMock())
+    library = make_plex(
+        config=SimpleNamespace(run_items=None),
+        configured_collection_files=[entry],
+        scanned_collection_files=[entry],
+        configured_collection_metadata_files=[],
+        incomplete_collection_files=[],
+        collection_names=[],
+        collections=[],
+        collection_files=[],
+    )
+    library.scan_files(False, False, True, False)
+    assert library.collections == []
+    assert library.collection_files == []
+    assert library.incomplete_collection_files == ["monthly.yml"]

@@ -618,3 +618,33 @@ class TestFileYamlReadOnlyPassthrough:
         path.write_text("a: 1\n")
         result = req.file_yaml(str(path))
         assert result.read_only is False
+
+
+class TestGetYamlUnreachable:
+    """A remote YAML that cannot be fetched raises Failed, which the collection-file loader turns into "skip this file"."""
+
+    def test_404_raises_failed(self):
+        from modules.util import Failed
+
+        req = make_requests()
+        req.get = MagicMock(return_value=_FakeYamlResponse(status_code=404))
+        with pytest.raises(Failed, match="No file found"):
+            req.get_yaml("http://bridge/current-list.yml?tag=x")
+
+    def test_retries_exhausted_raises_failed_not_retryerror(self):
+        from tenacity import RetryError
+
+        from modules.util import Failed
+
+        req = make_requests()
+        req.get = MagicMock(side_effect=RetryError(MagicMock()))
+        with pytest.raises(Failed, match="could not be reached"):
+            req.get_yaml("http://bridge/current-list.yml?tag=x")
+
+    def test_connection_error_raises_failed(self):
+        from modules.util import Failed
+
+        req = make_requests()
+        req.get = MagicMock(side_effect=requests.exceptions.ConnectionError("refused"))
+        with pytest.raises(Failed, match="could not be reached"):
+            req.get_yaml("http://bridge/current-list.yml?tag=x")

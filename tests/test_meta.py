@@ -1288,3 +1288,33 @@ def test_dynamic_sync_leaves_collections_holding_only_other_libraries_items(monk
     library.delete_collection.assert_called_once_with(own_stale)
     # False: the collection was kept for another library's items, which delete_collection logs.
     assert ("Decades Dynamic Collection: Best shows of the 1970s Deleted" in logger.info_messages) is (delete_result is None)
+
+
+class TestExternalTemplatesUrl:
+    URL = "http://bridge/api/users/u/kometa/current-list.yml?tag=monthly-watchlist&template=current_monthly"
+
+    def test_query_string_url_is_requested_as_given(self):
+        df = make_datafile()
+        df.config.Requests.get_yaml = MagicMock(return_value=SimpleNamespace(data={"templates": {"current_monthly": {"letterboxd_list": "L"}}}))
+        df.external_templates({"external_templates": {"url": self.URL}})
+        assert df.config.Requests.get_yaml.call_args[0][0] == self.URL
+        assert df.templates["current_monthly"][0] == {"letterboxd_list": "L"}
+
+    def test_query_string_url_without_extension_gets_it_on_the_path(self):
+        df = make_datafile()
+        df.config.Requests.get_yaml = MagicMock(return_value=SimpleNamespace(data={"templates": {"t": {}}}))
+        df.external_templates({"external_templates": {"url": "http://bridge/list?tag=a"}})
+        assert df.config.Requests.get_yaml.call_args[0][0] == "http://bridge/list.yml?tag=a"
+
+    def test_plain_url_keeps_upstream_suffix(self):
+        df = make_datafile()
+        df.config.Requests.get_yaml = MagicMock(return_value=SimpleNamespace(data={"templates": {"t": {}}}))
+        df.external_templates({"external_templates": {"url": "http://bridge/templates"}})
+        assert df.config.Requests.get_yaml.call_args[0][0] == "http://bridge/templates.yml"
+
+    def test_unreachable_template_fails_the_file(self):
+        df = make_datafile()
+        df.config.Requests.get_yaml = MagicMock(side_effect=Failed("URL Error: No file found at x"))
+        with pytest.raises(Failed):
+            df.external_templates({"external_templates": {"url": self.URL}})
+        assert df.templates == {}
