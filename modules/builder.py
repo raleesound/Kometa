@@ -2242,6 +2242,7 @@ class CollectionBuilder:
             self.sonarr_details["add_missing"] = False
             self.sonarr_details["add_existing"] = False
 
+        self._apply_stream_only()
         self._validate_add_budgets()
         self.streams = self._streams_apply()
 
@@ -6243,6 +6244,28 @@ class CollectionBuilder:
         except Exception as e:  # a dropped connection must not take the collection's record write down with it
             logger.stacktrace()
             logger.error(f"Radarr Exhaustive ({tag}): left every tag as it was ({type(e).__name__}: {e})")
+
+    def _apply_stream_only(self):
+        """A Radarr with ``stream_only: true`` never acquires: every radarr_add_missing/add_existing/upgrade_existing/monitor_existing,
+        acquire: exhaustive and item_radarr_tag a collection sets is ignored, so its missing movies go to the stream-only fill instead.
+        Lets a second media server (Jellyfin beside Plex) share collection files that acquire for the first one."""
+        radarr = self.library.Radarr
+        if not radarr or not getattr(radarr, "stream_only", False):
+            return
+        overridden = [key for key in ("add_missing", "add_existing", "upgrade_existing", "monitor_existing") if self.radarr_details.get(key)]
+        for key in ("add_missing", "add_existing", "upgrade_existing", "monitor_existing"):
+            self.radarr_details[key] = False
+        for key in ("add_missing_initial", "add_missing_per_week", "add_missing_ledger_tag"):
+            if self.radarr_details.pop(key, None) is not None:
+                overridden.append(key)
+        if getattr(self, "exhaustive", False):
+            self.exhaustive = False
+            overridden.append("exhaustive")
+        if "item_radarr_tag" in getattr(self, "item_details", {}):
+            del self.item_details["item_radarr_tag"]
+            overridden.append("item_radarr_tag")
+        if overridden:
+            logger.info(f"{self.Type} {self.name}: Radarr is stream_only, ignoring radarr {', '.join(overridden)}")
 
     def _streams_apply(self):
         """Stream-only fill: a movie collection in a Jellyfin/Emby library whose missing movies Radarr does not add. Plex and Silo ignore it."""

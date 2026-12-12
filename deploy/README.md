@@ -139,7 +139,8 @@ exactly what it did before.
 - `JF_ENV_FILE` — secrets file, default `.env.jf` next to `deploy.sh`.
 
 `.env.jf` must be mode 0600 and define `KOMETA_JELLYFIN_URL`, `KOMETA_JELLYFIN_TOKEN`,
-`KOMETA_TMDB_APIKEY` and `KOMETA_MDBLIST_APIKEY`, all non-empty. `deploy.sh` checks each
+`KOMETA_TMDB_APIKEY`, `KOMETA_MDBLIST_APIKEY`, `KOMETA_RADARR_URL` and `KOMETA_RADARR_TOKEN`
+(the stream-only fill's Radarr, the same one the Plex config uses), all non-empty. `deploy.sh` checks each
 with grep (the file is never sourced) and, if any is missing, fails naming the keys, never
 the values. Write `KEY=value` without quotes: `docker --env-file` keeps quotes literally, so
 a quoted value is refused. `CONFIG_DIR_JF` must not be `CONFIG_DIR` or inside it (or contain

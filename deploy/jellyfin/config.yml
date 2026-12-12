@@ -5,7 +5,7 @@
 ##
 ## Secrets: none in this file. `<<NAME>>` is filled from the KOMETA_<NAME> environment
 ## variable (modules/config.py check_next), e.g. KOMETA_JELLYFIN_URL, KOMETA_JELLYFIN_TOKEN,
-## KOMETA_TMDB_APIKEY, KOMETA_MDBLIST_APIKEY. Set them in an env file on the host (mode 0600)
+## KOMETA_TMDB_APIKEY, KOMETA_MDBLIST_APIKEY, KOMETA_RADARR_URL, KOMETA_RADARR_TOKEN. Set them in an env file on the host (mode 0600)
 ## and pass it to the container with --env-file. Never put a value in this file.
 ##
 ## Mirrors the Plex config's collection files for the two Jellyfin libraries:
@@ -199,22 +199,24 @@ mdblist:
   apikey: <<MDBLIST_APIKEY>>
   cache_expiration: 60
 
-# ---------------------------------------------------------------------------------------
-# TODO (cutover, lead finalises): stream-only fill for the Movies library.
-# Needs the arr no-op fix (fix/jf-arr-keys-noop) and the stream-only fill (feat/skip-streams)
-# on nightly first. Uncomment at cutover; fill the placeholders from the Plex config's radarr
-# block (same instance); keep skip_streams at its default (false = fill is ON).
-#
-# radarr:
-#   url: <<RADARR_URL>>
-#   token: <<RADARR_TOKEN>>
-#   root_folder_path: <same as the Plex config>
-#   quality_profile: <same as the Plex config>
-#   add_missing: false          # the JF run must not become a second acquisition writer
-#   stream_limit: 480           # most movies tagged stream-only per run (default 25)
-#   stream_notify_url: http://<k3s node IP>:30564/    # usenet-stream bridge, one POST {} per run
-#   # stream_tag: stream-only   # default
-#
-# Before the first live stream run (12-08 8 AM): run once with --stream-dry-run
-# (KOMETA_STREAM_DRY_RUN=true) and send the ordered tmdb ids it logs to usenet-stream.
-# ---------------------------------------------------------------------------------------
+# Stream-only fill for the Movies library (Rob's go, relayed 12-12). Same Radarr as the Plex
+# config. stream_only: this connection never adds, searches or monitors anything, whatever a
+# shared collection file sets (130+ carry radarr_add_missing: true for Plex); missing movies are
+# tagged stream-only for the usenet-stream bridge instead (paced there, STREAM_PACE/h).
+# skip_streams: true for now, so only collections with radarr_skip_streams: false fill
+# (🎅 Christmas Movies first, while it is in season). Flip to false once that batch is proven.
+radarr:
+  url: <<RADARR_URL>>
+  token: <<RADARR_TOKEN>>
+  root_folder_path: /data/media/movie-vol/Movies
+  quality_profile: HD
+  add_missing: false
+  add_existing: false
+  upgrade_existing: false
+  monitor_existing: false
+  monitor: false
+  search: false
+  stream_only: true
+  skip_streams: true
+  stream_limit: 480
+  stream_notify_url: http://10.3.16.4:30564/

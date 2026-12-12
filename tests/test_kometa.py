@@ -735,6 +735,18 @@ def test_only_a_full_run_reconciles_exhaustive_tags() -> None:
     assert namespace["is_full_run"](SimpleNamespace(requested_files=["x.yml"])) is False
 
     run_config = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_config")
-    guarded = [n for n in ast.walk(run_config) if isinstance(n, ast.If) and isinstance(n.test, ast.Call) and getattr(n.test.func, "id", "") == "is_full_run" and any("reconcile" in ast.dump(c) for c in n.body)]
+    guarded = [n for n in ast.walk(run_config) if isinstance(n, ast.If) and {"is_full_run", "stream_only_radarr"} <= {getattr(c.func, "id", "") for c in ast.walk(n.test) if isinstance(c, ast.Call)} and any("reconcile" in ast.dump(c) for c in n.body)]
     calls = [n for n in ast.walk(run_config) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "reconcile"]
     assert len(calls) == 1 and len(guarded) == 1
+
+
+def test_stream_only_radarr_skips_the_exhaustive_cleanup_only_when_every_radarr_is_stream_only():
+    tree = _kometa_tree()
+    func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "stream_only_radarr")
+    namespace = {}
+    exec(compile(ast.Module([func], []), "kometa.py", "exec"), namespace)  # noqa: S102 - a pure function from our own source
+    lib = lambda radarr: SimpleNamespace(Radarr=radarr)  # noqa: E731
+    stream, acquire = SimpleNamespace(stream_only=True), SimpleNamespace(stream_only=False)
+    assert namespace["stream_only_radarr"](SimpleNamespace(libraries=[lib(stream), lib(None)])) is True
+    assert namespace["stream_only_radarr"](SimpleNamespace(libraries=[lib(stream), lib(acquire)])) is False
+    assert namespace["stream_only_radarr"](SimpleNamespace(libraries=[lib(None)])) is False

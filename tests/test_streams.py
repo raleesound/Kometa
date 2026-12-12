@@ -540,3 +540,42 @@ class TestWiring:
     def test_each_collection_records_before_exhaustive_runs(self):
         source = self._source("run_collection")
         assert source.index("builder.record_streams()") < source.index("builder.run_exhaustive(")
+
+
+class TestStreamOnly:
+    """radarr stream_only: a Radarr shared with another media server's collection files never acquires from this one."""
+
+    def _b(self, stream_only, **details):
+        b = _builder(_server(JellyfinMediaServer))
+        b.library.Radarr = SimpleNamespace(skip_streams=False, stream_only=stream_only)
+        b.radarr_details = {"add_missing": False, "add_existing": False, "upgrade_existing": False, "monitor_existing": False, **details}
+        b.item_details = {}
+        return b
+
+    def test_collection_add_missing_is_ignored_and_the_collection_streams(self):
+        b = self._b(True, add_missing=True, add_existing=True, upgrade_existing=True, monitor_existing=True)
+        b.item_details["item_radarr_tag"] = ["adventure-sports"]
+        b._apply_stream_only()
+        assert not any(b.radarr_details[k] for k in ("add_missing", "add_existing", "upgrade_existing", "monitor_existing"))
+        assert "item_radarr_tag" not in b.item_details
+        assert b._streams_apply() is True
+
+    def test_drip_and_exhaustive_are_dropped(self):
+        b = self._b(True, add_missing=True, add_missing_initial=5, add_missing_per_week=2, add_missing_ledger_tag="t")
+        b.exhaustive = True
+        b._apply_stream_only()
+        assert not {"add_missing_initial", "add_missing_per_week", "add_missing_ledger_tag"} & set(b.radarr_details)
+        assert b.exhaustive is False and b._streams_apply() is True
+
+    def test_without_stream_only_nothing_changes(self):
+        b = self._b(False, add_missing=True)
+        b.item_details["item_radarr_tag"] = ["x"]
+        b._apply_stream_only()
+        assert b.radarr_details["add_missing"] is True and "item_radarr_tag" in b.item_details
+        assert b._streams_apply() is False
+
+    def test_collection_skip_streams_still_opts_out(self):
+        b = self._b(True, add_missing=True, skip_streams=True)
+        b._apply_stream_only()
+        assert b.radarr_details["add_missing"] is False
+        assert b._streams_apply() is False
