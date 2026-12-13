@@ -54,6 +54,8 @@ libraries:
         radarr_add_missing: false        # IMDb Popular is a rolling chart; it dragged trending junk into Radarr
         radarr_add_missing_top: true     # keep seeding IMDb Top 250 only
         use_lowest: false
+        # Same text in Movies and TV Shows: the box is shared (collection_scope), so different values flip it every run.
+        summary_popular: List of IMDb Popular movies and shows.
     - default: letterboxd
       template_variables:
         use_imdb_top_250: false
@@ -94,6 +96,8 @@ libraries:
     - default: studio
       template_variables:
         use_separator: false
+        # Same text in Movies and TV Shows: the box is shared (collection_scope), so different values flip it every run.
+        summary_HBO: Movies produced by HBO and shows broadcast on HBO.
         minimum_items: 10
         delete_below_minimum: true
         use_A24: false
@@ -142,11 +146,16 @@ libraries:
     - default: imdb
       template_variables:
         use_lowest: false
+        # Same text in Movies and TV Shows: the box is shared (collection_scope), so different values flip it every run.
+        summary_popular: List of IMDb Popular movies and shows.
     - file: config/tv/tv.yml
     - file: config/tv/christmas-episodes.yml
     - default: network
       template_variables:
         use_separator: false
+        # Studios' sort section (070), so a box shared with a Movies studio (HBO) gets one sort title.
+        collection_section: "070"
+        summary_HBO: Movies produced by HBO and shows broadcast on HBO.
         minimum_items: 4
         delete_below_minimum: true
 
