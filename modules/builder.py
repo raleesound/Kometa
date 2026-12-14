@@ -54,7 +54,7 @@ from modules import (
 from modules.overlay import Overlay, rating_sources
 from modules.poster import KometaImage
 from modules.request import quote
-from modules.util import BuilderValidationError, Deleted, Failed, FilterFailed, ImageNotFound, MappingConvertError, NonExisting, NotScheduled, NotScheduledRange, OverlayError, ScheduleSkip, ServiceError
+from modules.util import BuilderValidationError, Deleted, Failed, FilterFailed, ImageNotFound, MappingConvertError, NoItemsFound, NonExisting, NotScheduled, NotScheduledRange, OverlayError, ScheduleSkip, ServiceError
 
 logger = util.logger
 
@@ -6317,7 +6317,11 @@ class CollectionBuilder:
             # Upstream #3842: only a collection that does not exist yet may shrug off a failed builder;
             # an existing one fails the run so sync mode never strips it down to the other builders' results.
             if self.ignore_blank_results and not self.obj:
-                logger.warning(e)
+                # Upstream #4006: blank results are allowed here, so a Plex builder matching nothing isn't an error.
+                if isinstance(e, NoItemsFound):
+                    logger.info("No items in Plex match this search")
+                else:
+                    logger.warning(e)
                 return False
             raise Failed(e)
 
