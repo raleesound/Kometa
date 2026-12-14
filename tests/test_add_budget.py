@@ -518,6 +518,36 @@ class TestFailClosed:
         assert b.gather_and_save_items("letterboxd_list", "two") is False
         assert b.budget_blockers
 
+    def test_empty_plex_builder_on_an_existing_collection_still_raises_and_blocks(self, monkeypatch):
+        # Upstream #4006 made an empty Plex builder raise NoItemsFound (a Failed) and log it at info when blank results are
+        # allowed. On an existing collection the fork's #3842 rule must still win: raise, record the drip blocker, no info line.
+        from modules.util import Failed, NoItemsFound
+
+        def empty():
+            raise NoItemsFound("Plex Error: No Items found in Plex")
+
+        b, _, _ = self._two_list_builder(monkeypatch, {"two": empty}, ignore_blank_results=True, obj=object())
+        logger = MagicMock()
+        monkeypatch.setattr("modules.builder.logger", logger)
+        with pytest.raises(Failed):
+            b.gather_and_save_items("plex_search", "two")
+        assert b.budget_blockers
+        assert not any(call.args and call.args[0] == "No items in Plex match this search" for call in logger.info.call_args_list)
+
+    def test_empty_plex_builder_on_a_new_collection_logs_info_and_still_blocks(self, monkeypatch):
+        from modules.util import NoItemsFound
+
+        def empty():
+            raise NoItemsFound("Plex Error: No Items found in Plex")
+
+        b, _, _ = self._two_list_builder(monkeypatch, {"two": empty}, ignore_blank_results=True)
+        logger = MagicMock()
+        monkeypatch.setattr("modules.builder.logger", logger)
+        assert b.gather_and_save_items("plex_search", "two") is False
+        assert b.budget_blockers
+        assert any(call.args and call.args[0] == "No items in Plex match this search" for call in logger.info.call_args_list)
+        logger.warning.assert_not_called()
+
     def test_failure_that_raises_still_records_blocker_and_propagates(self, monkeypatch):
         from modules.util import Failed
 
