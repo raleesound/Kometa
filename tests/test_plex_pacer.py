@@ -77,7 +77,9 @@ def paced(clock):
     """A real requests.Session with a fake transport and the pacer installed for PLEX."""
     session = requests.Session()
     adapter = FakeAdapter(clock)
+    # Both schemes: a test that names an https URL must never leave the process (see the module docstring).
     session.mount("http://", adapter)
+    session.mount("https://", adapter)
     pacer = plex_pacer.install(session, PLEX)
     pacer._clock = clock
     pacer._sleep = clock.sleep
@@ -188,6 +190,9 @@ def test_writes_to_other_hosts_on_a_shared_session_are_not_paced(paced):
         paced.session.put("http://plex.local:7878/api/v3/movie")
     assert paced.pacer.writes == 0
     assert paced.clock.sleeps == []
+    # All six went out, unpaced, through the fake transport, not to the real TMDb API.
+    assert [method for method, _, _ in paced.adapter.sent] == ["POST", "PUT"] * 3
+    assert paced.adapter.sent[0][1] == "https://api.themoviedb.org/3/list"
 
 
 def test_reads_between_writes_count_toward_the_gap(paced):
