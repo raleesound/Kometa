@@ -3407,6 +3407,21 @@ def test_jellyfin_writes_are_paced_by_default_and_reads_are_not():
     assert len(waits) == 1 and 0 < waits[0] <= 1.0
 
 
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_server_image_source_writes_are_paced(kind):
+    # Upstream's `server` image source and overlay reset write artwork through upload_image and
+    # download_remote_image; both must leave through the paced session like every other write.
+    server = build_media_server("ms", {"type": kind, "url": "http://media:8096", "token": "token"})
+    client = MediaBrowserClient(server, session=FakeSession([FakeResponse({}), FakeResponse({}), FakeResponse({})]))
+    waits = []
+    client.write_pacer._sleep = waits.append
+    client.request("GET", "/Items/one/RemoteImages", params={"type": "Primary", "limit": 20})
+    client.download_remote_image("one", "Primary", "https://provider.example/original.png")
+    client.upload_image("one", "Primary", b"png", "image/png")
+    assert client.write_pacer.writes == 2
+    assert len(waits) == 1 and 0 < waits[0] <= 1.0
+
+
 def test_jellyfin_pacing_settings_come_from_media_servers_config():
     server = build_media_server("jf", {"type": "jellyfin", "url": "http://media:8096", "token": "token", "write_delay": 3, "write_backoff_factor": 0})
     client = MediaBrowserClient(server, session=FakeSession([]))
