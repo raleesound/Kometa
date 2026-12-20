@@ -347,7 +347,6 @@ MODULES = pathlib.Path(__file__).resolve().parent.parent / "modules"
 # Raw HTTP that does not ride a Requests session. None of these may target Plex; add an entry only with a reason.
 RAW_HTTP_ALLOWED = {
     ("request.py", "Session"): "creates the shared and per-service sessions that Plex.__init__ installs the pacer on",
-    ("silo.py", "put"): "uploads a report to the public transfer service, never Plex",
     ("apple_chart.py", "Session"): "fallback session for Apple's public charts, never Plex",
     ("spotify_chart.py", "Session"): "fallback session for Spotify's public charts, never Plex",
     ("integrity.py", "Session"): "fetches upstream source hashes from GitHub, never Plex",
