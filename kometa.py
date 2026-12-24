@@ -312,13 +312,15 @@ logger = MyLogger("Kometa", default_dir, run_args["width"], run_args["divider"][
 from modules import util  # noqa: E402
 
 util.logger = logger
+if hasattr(time, "tzset"):
+    util.warn_unresolvable_tz(os.environ.get("TZ"), logger)
 from modules import arrivals, exhaustive_reconcile, live_record, live_watch, plex_pacer, streams, timings  # noqa: E402
 
 # Must be set before modules.cache/modules.request are imported below - both read this at import/decoration time, not per-call.
 timings.ENABLED = run_args["timings"]
 timings.registry.enabled = run_args["timings"]
 
-from modules.builder import CollectionBuilder, prefetch_gather_ids  # noqa: E402
+from modules.builder import CollectionBuilder, is_library_method, prefetch_gather_ids  # noqa: E402
 from modules.config import ConfigFile  # noqa: E402
 from modules.overlay import rating_sources  # noqa: E402
 from modules.request import Requests  # noqa: E402
@@ -399,8 +401,10 @@ if not uuid_num:
         handle.write(str(uuid_num))
 
 plexapi.BASE_HEADERS["X-Plex-Client-Identifier"] = str(uuid_num)
-plexapi.BASE_HEADERS["X-Plex-Provides"] = "sync"
 plexapi.BASE_HEADERS["X-Plex-Product"] = "Kometa"
+# With a server token, plex.tv copies these headers onto the server even on GET /api/v2/user.
+plexapi.BASE_HEADERS.pop("X-Plex-Provides", None)
+plexapi.BASE_HEADERS.pop("X-Plex-Version", None)
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
@@ -1631,21 +1635,30 @@ def gather_playlist_ids(builder):
     logger.info("")
     if method == "plex_watchlist":
         return builder.libraries[0].get_rating_keys(method, value, True)
-    if "plex" in method:
+    if is_library_method(method):
         ids = []
         logged_plex_search = False
+        watchlist_accounts = set()
         for pl_library in builder.libraries:
             try:
-                if method == "plex_search":
+                is_plex = getattr(getattr(pl_library, "server", None), "type_name", "plex") == "plex"
+                account = None
+                if method == "server_watchlist" and is_plex:
+                    account = (pl_library.PlexServer.machineIdentifier, pl_library.token)
+                    if account in watchlist_accounts:
+                        continue
+                if method == "library_search":
                     builder.library = pl_library
-                    plex_search = builder.build_filter("plex_search", value)
+                    plex_search = builder.build_filter("library_search", value)
                     if not logged_plex_search:
                         search_details = "\n".join(plex_search[1].splitlines()[1:])
                         logger.info(f"Processing Plex Search{f'{chr(10)}{search_details}' if search_details else ''}")
                         logged_plex_search = True
-                    ids.extend(pl_library.get_rating_keys(method, plex_search, True, display=False))
+                    ids.extend(pl_library.get_rating_keys(method, plex_search, True, **({"display": False} if is_plex else {})))
                 else:
                     ids.extend(pl_library.get_rating_keys(method, value, True))
+                    if account is not None:
+                        watchlist_accounts.add(account)
             except Failed as e:
                 if builder.validate_builders:
                     raise

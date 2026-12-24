@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Apply `collection_order: custom` and `custom.desc` on Jellyfin 10.11.5 or later, so a collection built from a list, such as a chart or an MDBList list, keeps the list's order. Kometa sets the collection's `DisplayOrder` to `Default` and stores the members in the builder's order, keeping the members already in order from the start of the list and removing and re-adding only the rest. Re-adds that fail as a batch are retried one at a time, and the removed IDs are logged so any that cannot be added back can be recovered by hand. Members the builder did not return (`sync_mode: append`) and, in a shared collection, other libraries' members are never removed. Spotify and Apple chart collections are stored in chart order (reverse chart order with `custom.desc`). Kometa warns when the server doesn't keep the order, and skips reordering during a metadata update batch. Emby still keeps its own order.
 - Add the stream-only fill for Jellyfin and Emby movie libraries. After a run, Kometa tags the collections' missing, released movies in Radarr with `stream_tag` (default `stream-only`), adding new ones unmonitored and without a search, so a streaming bridge can serve them. At most `stream_limit` (default 25) are tagged per run across all collections, taking first the movies that complete a collection (fewest missing first), then movies in several collections, then the rest. Movies with a file in Radarr are skipped. A ledger (`stream_ledger.json`) makes sure Kometa removes the tag only from movies it tagged that no collection lists any more. An optional `stream_notify_url` gets one `POST {}` when tags change. It is on by default and turned off with `skip_streams` on the Radarr service or library, or `radarr_skip_streams` on a collection. Plex libraries ignore it. `--stream-dry-run` / `KOMETA_STREAM_DRY_RUN` reports the ordered TMDb IDs without changing Radarr.
 - Pace every write Kometa sends to Plex so a run never monopolises Plex's database. Back-to-back collection sorts and edits held Plex's SQLite write lock almost continuously, and other clients' writes, such as members' watch-state updates, failed with "Waited over 10 seconds for a busy database". New global `plex` settings `write_delay` (default 1 s between writes), `write_slow_threshold` (default 1 s) and `write_backoff_factor` (default 2: after a slow or failed write, wait twice its duration; 5xx errors and timeouts also double the wait until healthy writes recover it). Reads are not delayed, and Jellyfin, Emby and Silo libraries are unaffected.
+- Add the global/library `allow_smart_fallback` setting (default `true`). Set it to `false` to skip smart-filter and smart-label definitions requiring ordinary collection fallbacks, with a warning and no changes to existing collections. Native smart collections still run.
+
+- Extend local search sorting on Jellyfin, Emby, and Silo with season/show ordering, last-viewed dates, episode added/release dates, unplayed episode counts, resolution, content ratings, progress, random order, and multiple sort fields. Unknown values stay last and sorting precedes limits.
+
+- Extend `unplayed_episodes`, `episode_unplayed`, `episode_progress`, `episode_unmatched`, and `show_unmatched` to Jellyfin, Emby, and Silo using native episode state and local evaluation.
+
+- Add `server_watchlist` for native Plex and Silo watchlists, with explicit unsupported errors on Jellyfin and Emby. Silo supports title, release, and critic rating sorts; watchlist-added dates are unavailable.
+
+- Music `library_search` and `smart_filter` accept `year` with the same comparison suffixes movies and shows already use, such as `year.gt: current_year-5`. The filter matches the album year. A value that is not a year is rejected and the collection is left unchanged.
 - Support descending Jellyfin collection orders for titles, release dates, years, dates added, runtime, content ratings, audience/critic/user ratings, play counts, last played dates, and playback progress through custom ordering on Jellyfin 10.11.5 or later. All library members are sorted, including earlier append results; missing values go last and other libraries' items keep their places in shared collections.
 - Add `server` as an image operation source for Plex, Silo, Jellyfin, and Emby, including supported season and episode artwork. Keep `plex` as an alias on every server type and resolve artwork from each server's image providers.
 - Add `tmdb` as a `mass_content_rating_update` source. It uses the TMDb certification for the TMDb `region` (`US` if not set), written as the media server stores it, for example `de/12` for Germany (`FSK-12` on Jellyfin and Emby). Combined with other sources, such as `[tmdb, mdb_commonsense]`, items without a TMDb certification keep using the next source. If TMDb is unavailable, the current rating is kept. Certifications are cached for the TMDb cache expiration.
@@ -31,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the `mdblist_user_lists` dynamic collection type, which creates a collection for each MDBList list owned by the given users, without listing each one. `me` includes the API key owner's private lists. It replaces the `trakt_user_lists` dynamic collection type removed with Trakt support.
 - Added the `mdblist_userlist` builder, which collects movies or shows from your MDBList watchlist, watched history, collection, ratings, or dropped shows, sorted by date added, release, title, or rating. It replaces the removed `trakt_userlist` builder.
 - Added the `mdblist_list_details` builder, which works like `mdblist_list` and also uses the first list's MDBList description as the collection summary. It replaces the removed `trakt_list_details` builder.
+- Add the `library_all` and `library_search` builders, which select every item or search the library on any media server: Plex, Jellyfin, Emby or Silo. They replace `plex_all` and `plex_search`, and the shipped defaults now use them.
+- Add `library_pilots` to select Season 1, Episode 1 from each show on Plex, Jellyfin, Emby, and Silo. The old `plex_pilots` name remains as a deprecated alias.
+- Add linked server application icons to the `library_search` field tables, sort options, and server builder tables; generalize the server builder reference.
 
 ### Changed
 
@@ -45,10 +57,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Jellyfin and Emby, a newly created collection is added to the collection list Kometa already holds, instead of Kometa reloading every collection and its item count. On servers with many collections this saved up to a minute for each new collection, so runs that create many collections, such as a first run, finish much sooner.
 - A text overlay that uses a special text variable on an item type that variable does not support, such as `<<bitrate>>` on a show or `<<episode_count>>` on a movie, is now a config error for that overlay. Before, the overlay rendered the placeholder text literally. `<<original_title>>` now works only on movies and shows, as documented; on a season overlay it is now a config error.
 
+### Deprecated
+
+- `plex_all`, `plex_search`, `jellyfin_all`, `emby_all` and `silo_all` are deprecated in favor of `library_all` and `library_search`. They still work. Kometa logs a warning the first time each file uses one, and using an old name together with its new name in one definition is an error.
+- `plex_pilots` is deprecated in favor of `library_pilots`. It still works on Plex, and Kometa logs a warning when a definition uses it.
+
 ### Fixed
 - Load an `external_templates` or collection-file URL that has a query string as given. Kometa added `.yml` to the end of the last query value, so a URL such as `current-list.yml?tag=x&template=y` was requested as `template=y.yml`. A URL that cannot be reached now fails just that file, like a 404, instead of ending the whole run.
 - Stop re-saving unchanged Jellyfin and Emby collections every run. The label edit (for example `Kometa`) wrote every collection even when its labels and lock were already set, which bumped each collection's `DateLastSaved`/Etag, so clients re-downloaded nearly every collection after each run. Like Plex, an item that already has exactly the requested tags, genres or studios (and the field lock) is no longer written, and the edit reports no change.
 - A collection with a `radarr_*` or `sonarr_*` option (for example `radarr_add_missing: false`) no longer fails with a Service Error when Radarr or Sonarr is not configured for the library. Kometa ignores the option, logs one info line per option, and builds the collection. Radarr and Sonarr builders such as `radarr_all` still need the service, and nothing changes when the service is configured.
+- Fix native builder schema coverage, playlist search and watchlist dispatch, deprecated alias collisions and template precedence, pilot overlays with mixed targets, and stale native episode state and missing Silo sort dates. Preserve Silo validation errors for invalid sort options.
+
+- A movie whose cached TMDb collection was deleted on TMDb no longer logs a TMDb error on every run. Kometa removes those cached movie rows and logs a warning, so the next run loads the movie from TMDb again. A collection id written in the config still fails if it is missing on TMDb. #4063
+- An unrecognized TZ, such as US/Eastern when the system zone data does not include it, now logs one warning and the schedule stays on UTC. Before, KOMETA_TIMES ran on UTC with no log line. A zone the system can resolve is left as it is. (#4058)
+- Sorting recommendation hubs now leaves Plex's hidden Continue Watching row first on Movies and TV Shows. Before, the first moved collection was placed above Continue Watching. (#4051)
+- Music smart_url values with a multi-digit Plex type, such as a track collection (type=10), now keep that type. Before, Kometa read only the first digit, so the collection was created as a movie (type=1). (#4050)
+- Prevent Plex account lookups from changing the server's advertised capabilities and version, which could hide it from clients when a server token was used.
+- Fix Plex resolution filters rejecting numeric resolutions such as 480p, 720p, and 1080p, and resolution exclusions keeping those items. Compare Plex resolution keys consistently while preserving regex matching.
 - Restore discovery+ and Paramount+ streaming collections in the U.S. by using current TMDb watch provider IDs, including when the region is not set.
 - Accept uppercase region codes such as `DE` or `GB` for the `streaming` overlay's `region` template variable in the config schema. It only allowed a copy of the lowercase language codes (`us`, `de`, `pt-br`), so valid configs were flagged in editors and `--validate`.
 - Complete native overlay text support for version counts, episode counts, editions, season titles, Silo bitrates, runtimes, and generic critic/audience ratings. Warn when aggregate runtime has no usable durations. Episode counts on Jellyfin and Emby count only episodes that exist, not missing ones. `<<season_title>>` on Silo episodes uses custom season names, and an untitled season 0 shows `Specials`, as on Plex.
@@ -133,10 +158,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reject overlays that use the retired `<<trakt_rating>>` or `<<trakt_user_rating>>` text variables with the Trakt-removal message when the overlay file loads, instead of a "Trakt is not configured" or "No Trakt rating found" error for each item.
 - Report the Trakt-removal message for the retired `trakt_watched`, `trakt_collected`, and `trakt_recommended` builder aliases, like the other retired Trakt builders.
 - A library running in a schedule mode with no items in scope, such as `diff` when nothing is new, no longer reports `Plex Error: No Items found in Plex` as a warning or error for builders like `plex_all`. Kometa logs `No items in scope for schedule mode diff` instead. An empty library on a full run still reports the error. #3982
+- Stop Kometa from waiting out MDBList's daily API limit. Once the limit is used up, MDBList sends a Retry-After of many hours, and Kometa slept through it in the middle of a run. It now stops the MDBList lookups for the rest of the run instead, as it already did for the other limit messages.
 
 ### Security
 
 - `modules/mediabrowser.py`, `modules/silo.py`: the Jellyfin, Emby, and Silo `token` now goes only to the server that `url` names. An image download from another host, and a redirect to another host, port, or scheme, no longer carry it. The warning names the address to use as `url`.
+
+### Performance
+
+- When Kometa Utilities cannot supply IMDb genres, Kometa reads the title.basics download directly instead of unpacking the whole catalog into memory. TV episodes are skipped. A library operations pass keeps only that library's titles and releases them when the pass finishes. (#4059)
 
 ### Docs
 

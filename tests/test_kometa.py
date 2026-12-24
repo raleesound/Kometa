@@ -142,6 +142,28 @@ def _with_fork_gather(builder):
     return builder
 
 
+@pytest.mark.parametrize("method", ["library_search", "library_all"])
+def test_playlist_library_builders_collect_ids_from_every_library(method):
+    from modules import util
+    from modules.builder import is_library_method
+
+    function = next(node for node in _module_ast().body if isinstance(node, ast.FunctionDef) and node.name == "gather_playlist_ids")
+    namespace = {"is_library_method": is_library_method, "Failed": util.Failed, "logger": MagicMock()}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(KOMETA_PY), "exec"), namespace)
+    movies = SimpleNamespace(get_rating_keys=MagicMock(return_value=[(1, "ratingKey")]))
+    shows = SimpleNamespace(get_rating_keys=MagicMock(return_value=[(2, "ratingKey")]))
+    search = (1, "Search\nGenre is Action", "?genre=1")
+    builder = SimpleNamespace(builders=[(method, "movie" if method == "library_all" else {"any": {"genre": "Action"}})], libraries=[movies, shows], validate_builders=True, build_filter=MagicMock(return_value=search))
+
+    assert namespace["gather_playlist_ids"](builder) == [(1, "ratingKey"), (2, "ratingKey")]
+    if method == "library_search":
+        assert builder.build_filter.call_args_list == [((method, {"any": {"genre": "Action"}}),)] * 2
+        movies.get_rating_keys.assert_called_once_with(method, search, True, display=False)
+    else:
+        builder.build_filter.assert_not_called()
+        movies.get_rating_keys.assert_called_once_with(method, "movie", True)
+
+
 @pytest.mark.parametrize("ignore_blank_results", [False, True])
 @pytest.mark.parametrize("prefetched", [False, True])
 def test_failed_builder_aborts_existing_collection_before_sync(ignore_blank_results, prefetched):
@@ -617,6 +639,23 @@ def test_missing_tmdb_collections_are_summarized() -> None:
     assert _summarize_log_message(message) == expected
 
 
+def test_cached_missing_tmdb_collections_are_summarized() -> None:
+    """Cached collection removal warnings should collapse variable IDs into one summary row."""
+    cases = [
+        (
+            "TMDb Warning: Collection ID 1698578 from the movie cache is no longer on TMDb. Removed the cached movie rows so the next run can refresh them.",
+            "TMDb Warning: Cached Collection ID is no longer on TMDb; removed cached movie rows",
+        ),
+        (
+            "TMDb Warning: Cached Collection ID(s) [1698578, 1677089] are no longer on TMDb and were removed from the movie cache.",
+            "TMDb Warning: Cached Collection ID(s) no longer on TMDb",
+        ),
+    ]
+    for message, expected in cases:
+        assert sum(bool(re.match(pattern, message)) for pattern, _ in SUMMARY_NORMALIZATIONS) == 1
+        assert _summarize_log_message(message) == expected
+
+
 def test_missing_builder_parts_are_summarized() -> None:
     """Variable IDs and item data should collapse for collections and playlists."""
     cases = {
@@ -782,3 +821,41 @@ def test_stream_only_radarr_skips_the_exhaustive_cleanup_only_when_every_radarr_
     assert namespace["stream_only_radarr"](SimpleNamespace(libraries=[lib(stream), lib(None)])) is True
     assert namespace["stream_only_radarr"](SimpleNamespace(libraries=[lib(stream), lib(acquire)])) is False
     assert namespace["stream_only_radarr"](SimpleNamespace(libraries=[lib(None)])) is False
+
+
+@pytest.mark.parametrize("kind", ["jellyfin", "emby", "silo"])
+def test_playlist_native_search_uses_shared_signature(kind):
+    from modules import util
+    from modules.builder import is_library_method
+
+    function = next(node for node in _module_ast().body if isinstance(node, ast.FunctionDef) and node.name == "gather_playlist_ids")
+    namespace = {"is_library_method": is_library_method, "Failed": util.Failed, "logger": MagicMock()}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(KOMETA_PY), "exec"), namespace)
+    calls = []
+
+    def get_rating_keys(method, data, is_playlist=False, target_keys=None):
+        calls.append((method, data, is_playlist))
+        return [(1, "ratingKey")]
+
+    library = SimpleNamespace(server=SimpleNamespace(type_name=kind), get_rating_keys=get_rating_keys)
+    search = (None, "Search", {})
+    builder = SimpleNamespace(builders=[("library_search", {})], libraries=[library], validate_builders=True, build_filter=lambda *args: search)
+    assert namespace["gather_playlist_ids"](builder) == [(1, "ratingKey")]
+    assert calls == [("library_search", search, True)]
+
+
+def test_playlist_watchlist_fetches_once_per_plex_server_and_account():
+    from modules import util
+    from modules.builder import is_library_method
+
+    function = next(node for node in _module_ast().body if isinstance(node, ast.FunctionDef) and node.name == "gather_playlist_ids")
+    namespace = {"is_library_method": is_library_method, "Failed": util.Failed, "logger": MagicMock()}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(KOMETA_PY), "exec"), namespace)
+
+    def library(kind, server, token, key):
+        return SimpleNamespace(server=SimpleNamespace(type_name=kind), PlexServer=SimpleNamespace(machineIdentifier=server), token=token, get_rating_keys=MagicMock(return_value=[(key, "ratingKey")]))
+
+    libraries = [library("plex", "one", "a", 1), library("plex", "one", "a", 1), library("plex", "two", "a", 2), library("plex", "one", "b", 3), library("silo", "one", "a", 4), library("silo", "one", "a", 5)]
+    builder = SimpleNamespace(builders=[("server_watchlist", "title.asc")], libraries=libraries, validate_builders=True)
+    assert namespace["gather_playlist_ids"](builder) == [(key, "ratingKey") for key in range(1, 6)]
+    assert [item.get_rating_keys.call_count for item in libraries] == [1, 0, 1, 1, 1, 1]
