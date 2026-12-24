@@ -1218,7 +1218,7 @@ def test_silo_personal_rating_badges_have_an_all_items_builder(image_level):
     name = f"Rating1{image_level}"
     variables = {**ratings["overlays"][name]["template"], "rating1": "silo_user"}
     result = df.apply_template(name, name, {}, [variables], {})
-    assert result["plex_all"] is True
+    assert result["library_all"] is True
     assert any(key.startswith("silo_user_rating.") for key in result["value_filter"])
 
 
@@ -1359,3 +1359,56 @@ class TestExternalTemplatesUrl:
         with pytest.raises(Failed):
             df.external_templates({"external_templates": {"url": self.URL}})
         assert df.templates == {}
+
+
+def test_dynamic_tmdb_collection_marks_only_cached_ids(monkeypatch):
+    monkeypatch.setattr("modules.meta.logger", FakeLogger())
+    monkeypatch.setattr(
+        DataFile,
+        "load_file",
+        lambda *args, **kwargs: {
+            "dynamic_collections": {
+                "TMDb Collections": {
+                    "type": "tmdb_collection",
+                    "addons": {"999": ["777"]},
+                }
+            }
+        },
+    )
+    items = [
+        SimpleNamespace(title="Cached Movie", guid="plex://movie/100"),
+        SimpleNamespace(title="Fresh Movie", guid="plex://movie/200"),
+        SimpleNamespace(title="Fresh Addon Movie", guid="plex://movie/300"),
+    ]
+    library = SimpleNamespace(
+        original_mapping_name="Movies",
+        type="Movie",
+        is_movie=True,
+        is_show=False,
+        is_music=False,
+        agent="tv.plex.agents.movie",
+        collections=[],
+        metadatas=[],
+        get_all=MagicMock(return_value=items),
+        get_ids=MagicMock(side_effect=[(100, None, None), (200, None, None), (300, None, None)]),
+    )
+    tmdb_client = SimpleNamespace(
+        get_item=MagicMock(
+            side_effect=[
+                SimpleNamespace(collection_id=999, collection_name="Stale Franchise", collection_id_from_cache=True),
+                SimpleNamespace(collection_id=555, collection_name="Fresh Franchise", collection_id_from_cache=False),
+                SimpleNamespace(collection_id=777, collection_name="Addon Franchise", collection_id_from_cache=False),
+            ]
+        )
+    )
+    config = SimpleNamespace(
+        GitHub=SimpleNamespace(configs_url="", translation_keys=["en"]),
+        requested_files=[],
+        TMDb=tmdb_client,
+    )
+
+    metadata_file = MetadataFile(config, library, "File", "test.yml", {}, None, "collection")
+
+    assert metadata_file.collections["Stale Franchise"]["template"][0]["tmdb_collection"] == ["999", "777"]
+    assert metadata_file.collections["Stale Franchise"]["cached_tmdb_collection_ids"] == [999]
+    assert "cached_tmdb_collection_ids" not in metadata_file.collections["Fresh Franchise"]

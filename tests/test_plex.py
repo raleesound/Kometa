@@ -1318,6 +1318,44 @@ class TestCheckFiltersReloadDedup:
         assert plex.check_filter.call_count == 1
 
 
+class TestResolutionFilters:
+    @pytest.mark.parametrize("resolution", ["sd", "480", "576", "720", "1080", "2k", "4k", "8k"])
+    @pytest.mark.parametrize("item_class", [Movie, Episode])
+    def test_validated_resolution_keys_match_media(self, resolution, item_class):
+        plex = make_plex()
+        title = f"{resolution}p" if resolution.isdigit() else resolution.upper()
+        plex.get_tags = MagicMock(return_value=[SimpleNamespace(title=title, key=resolution)])
+        choices, _ = plex.get_search_choices("resolution")
+        values = [choices[title]]
+        item = MagicMock(spec=item_class)
+        item.media = [SimpleNamespace(videoResolution=resolution, parts=[])]
+        plex.reload = MagicMock(return_value=item)
+
+        assert plex.check_filter(item, "resolution", "", "resolution", values, None) is True
+        assert plex.check_filter(item, "resolution", ".not", "resolution.not", values, None) is False
+        item.media = [SimpleNamespace(videoResolution="other", parts=[])]
+        assert plex.check_filter(item, "resolution", "", "resolution", values, None) is False
+        assert plex.check_filter(item, "resolution", ".not", "resolution.not", values, None) is True
+
+    @pytest.mark.parametrize("resolution,pattern", [("480", "^480p$"), ("576", "^576p$"), ("720", "^720p$"), ("1080", "^1080p$"), ("4k", "^4k$"), (None, "^1080p$")])
+    def test_regex_keeps_display_resolution(self, resolution, pattern):
+        plex = make_plex()
+        item = MagicMock(spec=Movie)
+        item.media = [SimpleNamespace(videoResolution=resolution, parts=[])]
+        plex.reload = MagicMock(return_value=item)
+
+        assert plex.check_filter(item, "resolution", ".regex", "resolution.regex", [pattern], None) is (resolution is not None)
+
+    def test_matches_any_media_version(self):
+        plex = make_plex()
+        item = MagicMock(spec=Movie)
+        item.media = [SimpleNamespace(videoResolution=value, parts=[]) for value in [None, "4k", "1080"]]
+        plex.reload = MagicMock(return_value=item)
+
+        assert plex.check_filter(item, "resolution", "", "resolution", ["1080", "720"], None) is True
+        assert plex.check_filter(item, "resolution", ".not", "resolution.not", ["1080", "720"], None) is False
+
+
 class TestDolbyVisionNumberFilters:
     @pytest.mark.parametrize("attribute,stream_attribute", [("dovi_level", "DOVILevel"), ("dovi_profile", "DOVIProfile")])
     def test_matches_video_streams_and_requires_metadata(self, attribute, stream_attribute):
@@ -2592,7 +2630,7 @@ class TestNoItemsFound:
         plex.get_all = MagicMock(return_value=[])
 
         with pytest.raises(NoItemsFound, match="Plex Error: No Items found in Plex") as raised:
-            plex.get_rating_keys("plex_all", "movie")
+            plex.get_rating_keys("library_all", "movie")
 
         assert isinstance(raised.value, Failed)
 
