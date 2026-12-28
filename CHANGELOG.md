@@ -11,6 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Apply `collection_order: custom` and `custom.desc` on Jellyfin 10.11.5 or later, so a collection built from a list, such as a chart or an MDBList list, keeps the list's order. Kometa sets the collection's `DisplayOrder` to `Default` and stores the members in the builder's order, keeping the members already in order from the start of the list and removing and re-adding only the rest. Re-adds that fail as a batch are retried one at a time, and the removed IDs are logged so any that cannot be added back can be recovered by hand. Members the builder did not return (`sync_mode: append`) and, in a shared collection, other libraries' members are never removed. Spotify and Apple chart collections are stored in chart order (reverse chart order with `custom.desc`). Kometa warns when the server doesn't keep the order, and skips reordering during a metadata update batch. Emby still keeps its own order.
 - Add the stream-only fill for Jellyfin and Emby movie libraries. After a run, Kometa tags the collections' missing, released movies in Radarr with `stream_tag` (default `stream-only`), adding new ones unmonitored and without a search, so a streaming bridge can serve them. At most `stream_limit` (default 25) are tagged per run across all collections, taking first the movies that complete a collection (fewest missing first), then movies in several collections, then the rest. Movies with a file in Radarr are skipped. A ledger (`stream_ledger.json`) makes sure Kometa removes the tag only from movies it tagged that no collection lists any more. An optional `stream_notify_url` gets one `POST {}` when tags change. It is on by default and turned off with `skip_streams` on the Radarr service or library, or `radarr_skip_streams` on a collection. Plex libraries ignore it. `--stream-dry-run` / `KOMETA_STREAM_DRY_RUN` reports the ordered TMDb IDs without changing Radarr.
 - Pace every write Kometa sends to Plex so a run never monopolises Plex's database. Back-to-back collection sorts and edits held Plex's SQLite write lock almost continuously, and other clients' writes, such as members' watch-state updates, failed with "Waited over 10 seconds for a busy database". New global `plex` settings `write_delay` (default 1 s between writes), `write_slow_threshold` (default 1 s) and `write_backoff_factor` (default 2: after a slow or failed write, wait twice its duration; 5xx errors and timeouts also double the wait until healthy writes recover it). Reads are not delayed, and Jellyfin, Emby and Silo libraries are unaffected.
+
+- `text` and `text_file` can build Music collections and playlists, and `plex_id` and `plex_rating_key` are now accepted on Music libraries (defaulting to `track` when `builder_level` is omitted). A `text` or `text_file` line can be an `mbid:`, a `plex://` artist, album, or track id, a Plex rating key, or `Artist - Album - Title`. A title line is kept only when one library track has that artist, album, and title, and literal `#` characters inside `Artist - Album - Title` entries are preserved. Any other unmatched line is logged and skipped, and the rest of the list is still applied. Movie and show lists are unchanged.
+
+- Add the seerr_requests builder. A movie or show collection can include Seerr requests that are already in that library. Declined requests are left out, and so are titles the library does not have. If Seerr cannot be read, Kometa logs a warning, fails the collection, and leaves existing collection membership unchanged.
+
+- Add `watched_episode_count` to `library_search` and `smart_filter` on TV libraries. It compares how many episodes of a show have been watched with the same number modifiers as `plays`. `watched_episode_count.is: 0` keeps shows that were never started. `unplayed` and `unplayed_episodes` are unchanged.
+
 - Add the global/library `allow_smart_fallback` setting (default `true`). Set it to `false` to skip smart-filter and smart-label definitions requiring ordinary collection fallbacks, with a warning and no changes to existing collections. Native smart collections still run.
 
 - Extend local search sorting on Jellyfin, Emby, and Silo with season/show ordering, last-viewed dates, episode added/release dates, unplayed episode counts, resolution, content ratings, progress, random order, and multiple sort fields. Unknown values stay last and sorting precedes limits.
@@ -42,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added the `mdblist_list_details` builder, which works like `mdblist_list` and also uses the first list's MDBList description as the collection summary. It replaces the removed `trakt_list_details` builder.
 - Add the `library_all` and `library_search` builders, which select every item or search the library on any media server: Plex, Jellyfin, Emby or Silo. They replace `plex_all` and `plex_search`, and the shipped defaults now use them.
 - Add `library_pilots` to select Season 1, Episode 1 from each show on Plex, Jellyfin, Emby, and Silo. The old `plex_pilots` name remains as a deprecated alias.
+- Date values accept `today-N` for N days ago, such as `release.after: today-90` in `imdb_search` or `primary_release_date.gte: today-90` in `tmdb_discover`. It also works in `anilist_search` and in the `.before` and `.after` modifiers of library searches, smart filters, and filters. Kometa works out the date on every run; a smart filter keeps the date from the last run.
 - Add linked server application icons to the `library_search` field tables, sort options, and server builder tables; generalize the server builder reference.
 
 ### Changed
@@ -67,12 +75,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stop re-saving unchanged Jellyfin and Emby collections every run. The label edit (for example `Kometa`) wrote every collection even when its labels and lock were already set, which bumped each collection's `DateLastSaved`/Etag, so clients re-downloaded nearly every collection after each run. Like Plex, an item that already has exactly the requested tags, genres or studios (and the field lock) is no longer written, and the edit reports no change.
 - A collection with a `radarr_*` or `sonarr_*` option (for example `radarr_add_missing: false`) no longer fails with a Service Error when Radarr or Sonarr is not configured for the library. Kometa ignores the option, logs one info line per option, and builds the collection. Radarr and Sonarr builders such as `radarr_all` still need the service, and nothing changes when the service is configured.
 
+- `mass_metadata_update`, `mass_poster_update` and `mass_background_update` now use the `language` option when `tmdb` is not the first source in the list. Before, it was ignored and the default TMDb language was used.
 - `mdb_commonsense` no longer uses MDBList's estimated age for items read from the cache that have no real Common Sense rating. Cached and fresh MDBList data now give the same result, including for rows already cached. (#4047)
+
+- When neither Kometa Utilities nor the IMDb download can supply episode ratings, `mass_episode_*_rating_update` leaves those ratings unchanged. Before, sources listed after `imdb`, including `remove` and `reset`, could remove or replace them.
 
 - Fix native builder schema coverage, playlist search and watchlist dispatch, deprecated alias collisions and template precedence, pilot overlays with mixed targets, and stale native episode state and missing Silo sort dates. Preserve Silo validation errors for invalid sort options.
 
+- `mal_userlist` no longer leaves out anime that MyAnimeList marks as not safe for work. They count towards `limit`, and with add-missing enabled, titles that aren't in the library, including adult ones, can now be sent to Radarr, Sonarr or Seerr.
+- `mojo_international` now uses the chart set in `chart`, such as `germany`, and the international chart by default. Before, it always returned the US domestic chart. `mojo_never`, `mojo_all_time`, and `mojo_record` also keep their country or content rating past the first 200 results. The holiday charts in `mojo_record`, such as `mlk` and `easter_opening`, no longer fail, the `g/pg` rating no longer returns an empty chart, and chart names such as `Germany` work in any case. The collection schema now accepts `chart` in `mojo_international`.
+- The `tmdb_year`, `tmdb_vote_count` and `tmdb_vote_average` filters now apply when used without a modifier or with `.not`. Before, those two forms let every item through.
+
 - A movie whose cached TMDb collection was deleted on TMDb no longer logs a TMDb error on every run. Kometa removes those cached movie rows and logs a warning, so the next run loads the movie from TMDb again. A collection id written in the config still fails if it is missing on TMDb. #4063
 - An unrecognized TZ, such as US/Eastern when the system zone data does not include it, now logs one warning and the schedule stays on UTC. Before, KOMETA_TIMES ran on UTC with no log line. A zone the system can resolve is left as it is. (#4058)
+- The `imdb_keyword` filter now compares `minimum_percentage` as a percentage, accepts the `minimum_*` options one at a time, and works with `.regex`.
 - Sorting recommendation hubs now leaves Plex's hidden Continue Watching row first on Movies and TV Shows. Before, the first moved collection was placed above Continue Watching. (#4051)
 - Music smart_url values with a multi-digit Plex type, such as a track collection (type=10), now keep that type. Before, Kometa read only the first digit, so the collection was created as a movie (type=1). (#4050)
 - Prevent Plex account lookups from changing the server's advertised capabilities and version, which could hide it from clients when a server token was used.
@@ -123,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Limit overlay gathering in `diff` schedule runs to the newly seen items (and, in show libraries, their seasons and episodes) instead of searching the whole library for every overlay, and skip overlays when nothing is new.
 - Limit overlay gathering on Plex libraries in the `added(...)`, `index(...)` and `items(tmdb|tvdb|imdb:...)` schedule modes the same way as `diff`, so a run with a few items in scope no longer reloads every matching item in the library, and skip overlays when nothing is in scope. #3889
+- An invalid schedule with the `.not` modifier, such as `weekly.not(mnday)`, no longer counts as scheduled. It logs the same error as before and does not run, like an invalid schedule without `.not`. A collection with such a schedule and `delete_not_scheduled: true` is now deleted, because it counts as not scheduled.
 
 - Recognize TVDb, TMDb and IMDb identifiers embedded in Plex NFO Series agent GUIDs when mapping TV and anime libraries. #3879
 - Reject empty native search groups, restore Silo personal-rating badge builders and native diff-schedule IDs, correct season-number filters, and isolate native overlay value caches by server, library, and acting profile/user.
@@ -162,6 +179,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report the Trakt-removal message for the retired `trakt_watched`, `trakt_collected`, and `trakt_recommended` builder aliases, like the other retired Trakt builders.
 - A library running in a schedule mode with no items in scope, such as `diff` when nothing is new, no longer reports `Plex Error: No Items found in Plex` as a warning or error for builders like `plex_all`. Kometa logs `No items in scope for schedule mode diff` instead. An empty library on a full run still reports the error. #3982
 - Stop Kometa from waiting out MDBList's daily API limit. Once the limit is used up, MDBList sends a Retry-After of many hours, and Kometa slept through it in the middle of a run. It now stops the MDBList lookups for the rest of the run instead, as it already did for the other limit messages.
+- A `date(...)` schedule that is not a valid `MM/DD/YYYY` date, such as `date(25/12/2026)` or `date(12/2026)`, now logs a schedule error and does not run, like the other schedule types. Before, it raised a `KeyError` or `IndexError`, which stopped the whole run when it was on a library. The same applies to a negative day, such as `yearly(12/-5)`, which raised a `TypeError`.
 
 ### Security
 
@@ -170,6 +188,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Performance
 
 - When Kometa Utilities cannot supply IMDb genres, Kometa reads the title.basics download directly instead of unpacking the whole catalog into memory. TV episodes are skipped. A library operations pass keeps only that library's titles and releases them when the pass finishes. (#4059)
+- When Kometa Utilities cannot supply IMDb episode ratings, Kometa reads the title.episode download directly and keeps only the library's shows, instead of loading every IMDb episode into memory. On the full dataset this lowers peak memory from about 3 GB to about 130 MB for a library of 5,000 shows. A show missing from the library's IMDb ids causes one read that keeps every rated episode, about 310 MB.
 
 ### Docs
 

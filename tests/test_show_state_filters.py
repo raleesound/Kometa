@@ -150,6 +150,14 @@ def test_music_flags_still_explicitly_unsupported(catalog):
             library.build_local_search({"all": {field: True}})
 
 
+def test_plex_only_watched_episode_count_is_rejected_not_broadened(catalog):
+    # Upstream's watched_episode_count is a Plex search (show.viewedLeafCount); native servers must refuse it, never match everything.
+    _, library, _, _ = catalog
+    for key in ("watched_episode_count.is", "watched_episode_count.gte"):
+        with pytest.raises(Failed, match="Unsupported"):
+            library.build_local_search({"all": {key: 0}})
+
+
 def test_partial_episode_metadata_is_loaded_before_matching(catalog):
     kind, library, _, episodes = catalog
     episode = episodes[4]
