@@ -16,7 +16,7 @@ from modules import streams
 from modules.builder import CollectionBuilder
 from modules.media_server import PlexMediaServer
 from modules.mediabrowser import EmbyMediaServer, JellyfinMediaServer
-from modules.util import BuilderValidationError
+from modules.util import BuilderValidationError, CollectionNotFound
 from tests.conftest import FakeLogger
 
 TODAY = date(2026, 12, 6)
@@ -579,3 +579,61 @@ class TestStreamOnly:
         b._apply_stream_only()
         assert b.radarr_details["add_missing"] is False
         assert b._streams_apply() is False
+
+
+class TestBuilderInitWiring:
+    """Sync 58a31784: upstream #4071 added Lidarr add_missing in the same spot as the fork's stream-only hooks in
+    CollectionBuilder.__init__. Built through the real __init__ so both terms of do_missing stay wired."""
+
+    @staticmethod
+    def _library(server, is_music=False, radarr=True, lidarr=None):
+        library = MagicMock()
+        library.server = server
+        library.is_movie = not is_music
+        library.is_show = False
+        library.is_music = is_music
+        library.type = "Artist" if is_music else "Movie"
+        library.mass_collection_mode = None
+        library.minimum_items = 1
+        library.collection_order = "release"
+        library.default_collection_order = "release"
+        library.sync_mode = "sync"
+        library.show_missing = False
+        library.show_missing_assets = False
+        library.save_report = False
+        arr_flags = {"add_missing": False, "add_existing": False, "upgrade_existing": False, "monitor_existing": False}
+        library.Radarr = SimpleNamespace(skip_streams=False, stream_only=False, **arr_flags) if radarr and not is_music else None
+        library.Sonarr = None
+        library.Lidarr = lidarr
+        library.split.side_effect = lambda key: (key, "", key)
+        library.get_collection.side_effect = CollectionNotFound("Collection not found")
+        return library
+
+    @staticmethod
+    def _config():
+        config = MagicMock()
+        config.no_report = False
+        config.no_missing = False
+        config.show_missing = False
+        config.save_report = False
+        config.Seerr = None
+        return config
+
+    def test_stream_fill_alone_turns_on_missing_on_jellyfin(self):
+        b = CollectionBuilder(self._config(), MagicMock(), "Picks", {"library_all": True}, library=self._library(_server(JellyfinMediaServer)))
+        assert b.streams is True
+        assert b.lidarr_details["add_missing"] is False
+        assert b.do_missing is True
+
+    def test_plex_movie_collection_without_missing_options_skips_missing(self):
+        b = CollectionBuilder(self._config(), MagicMock(), "Picks", {"library_all": True}, library=self._library(_server(PlexMediaServer)))
+        assert b.streams is False
+        assert b.do_missing is False
+
+    def test_lidarr_add_missing_still_turns_on_missing_on_a_jellyfin_music_library(self):
+        lidarr = SimpleNamespace(add_missing=True, add_albums=MagicMock())
+        library = self._library(_server(JellyfinMediaServer), is_music=True, lidarr=lidarr)
+        b = CollectionBuilder(self._config(), MagicMock(), "Albums", {"builder_level": "album", "library_all": True}, library=library)
+        assert b.streams is False
+        assert b.lidarr_details["add_missing"] is True
+        assert b.do_missing is True

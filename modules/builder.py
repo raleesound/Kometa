@@ -1,4 +1,5 @@
 import bisect
+import hashlib
 import json
 import os
 import re
@@ -46,6 +47,7 @@ from modules import (
     timings,
     tmdb,
     tracearr,
+    trackfile,
     tvdb,
     util,
     wetrakr,
@@ -136,12 +138,31 @@ def _default_music_level(methods, data=None):
         return "album"
     if "tautulli_top" in methods or "tautulli_watched" in methods:
         return "album"
-    if any(method in methods for method in (*lastfm_track_builders, *ytmusic_track_builders, *textfile.builders, "plex_id", "plex_rating_key")):
+    if any(method in methods for method in (*lastfm_track_builders, *ytmusic_track_builders, *textfile.builders, *trackfile.builders, "plex_id", "plex_rating_key")):
         return "track"
     return "artist"
 
 
 _lastfm_music_level = _default_music_level
+
+
+# Builders whose ids can differ between libraries: they return rating keys, or use the library's own Radarr, Sonarr or Lidarr.
+library_specific_builders = (
+    anidb.builders
+    + anilist.builders
+    + mal.builders
+    + tautulli.builders
+    + tracearr.builders
+    + radarr.builders
+    + sonarr.builders
+    + lidarr.builders
+    + lastfm.builders
+    + ytmusic.builders
+    + spotify_chart.builders
+    + apple_chart.builders
+    + ["yamtrack_tracked", "floppy_tracked"]
+    + trackfile.builders
+)
 
 
 def is_library_method(method):
@@ -176,6 +197,8 @@ def _service_lock_key(method):
         return "letterboxd"
     if method in textfile.builders:
         return "textfile"
+    if method in trackfile.builders:
+        return "trackfile"
     if "stevenlu" in method:
         return "stevenlu"
     if "mojo" in method:
@@ -254,6 +277,7 @@ all_builders = (
     + ytmusic.builders
     + spotify_chart.builders
     + apple_chart.builders
+    + trackfile.builders
     + flicklist.builders
     + listrr.builders
     + wetrakr.builders
@@ -303,7 +327,7 @@ movie_only_builders = [
     "mojo_all_time",
     "mojo_never",
 ]
-music_only_builders = ["item_album_sorting", *lidarr.builders, *lastfm.builders, *ytmusic.builders, *spotify_chart.builders, *apple_chart.builders]
+music_only_builders = ["item_album_sorting", *lidarr.builders, "lidarr_add_missing", *lastfm.builders, *ytmusic.builders, *spotify_chart.builders, *apple_chart.builders, *trackfile.builders]
 summary_details = [
     "summary",
     "tmdb_summary",
@@ -511,6 +535,7 @@ sonarr_details = [
     "sonarr_ignore_cache",
 ]
 seerr_details = ["seerr_add_missing", "seerr_add_existing", "seerr_instance", "seerr_overrides"]
+lidarr_details = ["lidarr_add_missing"]
 album_details = ["non_item_remove_label", "item_album_sorting"]
 sub_filters = [
     "filepath",
@@ -750,12 +775,14 @@ smart_url_invalid = (
     + radarr_details
     + sonarr_details
     + seerr_details
+    + lidarr_details
 )
 custom_sort_builders = [
     *lastfm.builders,
     *ytmusic.builders,
     *spotify_chart.builders,
     *apple_chart.builders,
+    *trackfile.builders,
     "library_search",
     "plex_watchlist",
     "server_watchlist",
@@ -884,6 +911,7 @@ parts_collection_valid = (
         *ytmusic.builders,
         *spotify_chart.builders,
         *apple_chart.builders,
+        *trackfile.builders,
         "collection_filtering",
         "collection_mode",
         "label",
@@ -936,6 +964,7 @@ parts_collection_valid = (
     + logo_details
     + square_art_details
     + string_details
+    + lidarr_details
 )
 playlist_attributes = (
     [
@@ -1003,10 +1032,12 @@ music_attributes = (
     + square_art_details
     + textfile.builders
     + lidarr.builders
+    + lidarr_details
     + lastfm.builders
     + ytmusic.builders
     + spotify_chart.builders
     + apple_chart.builders
+    + trackfile.builders
     + tautulli.music_builders
 )
 
@@ -1609,6 +1640,7 @@ class CollectionBuilder:
         self.streams = False
         self.stream_missing = []
         self.stream_release = {}
+        self.lidarr_details = {}
         self.seerr_details = {"add_missing": False, "add_existing": False, "instance": "standard", "overrides": {}}
         self.missing_movies = []
         self.missing_shows = []
@@ -2174,7 +2206,7 @@ class CollectionBuilder:
                     self._sonarr(method_name, method_data)
                 elif method_name in seerr_details or method_name in seerr.builders:
                     self._seerr(method_name, method_data)
-                elif method_name in lidarr.builders:
+                elif method_name in lidarr_details or method_name in lidarr.builders:
                     self._lidarr(method_name, method_data)
                 elif method_name in lastfm.builders:
                     self._lastfm(method_name, method_data)
@@ -2204,6 +2236,8 @@ class CollectionBuilder:
                     self._stevenlu(method_name, method_data)
                 elif method_name in textfile.builders:
                     self._textfile(method_name, method_data)
+                elif method_name in trackfile.builders:
+                    self._trackfile(method_name, method_data)
                 elif method_name in tautulli.builders:
                     self._tautulli(method_name, method_data)
                 elif method_name in tracearr.builders:
@@ -2321,6 +2355,12 @@ class CollectionBuilder:
         self._validate_add_budgets()
         self.streams = self._streams_apply()
 
+        lidarr_conn = getattr(self.library, "Lidarr", None)
+        if "add_missing" not in self.lidarr_details:
+            self.lidarr_details["add_missing"] = lidarr_conn.add_missing if lidarr_conn else False
+        if self.smart_url or self.collectionless or self.playlist or not self.library.is_music or self.builder_level != "album":
+            self.lidarr_details["add_missing"] = False
+
         if (self.radarr_details["add_existing"] or self.sonarr_details["add_existing"]) and not self.parts_collection:
             self.item_details["add_existing"] = True
         if (self.radarr_details["upgrade_existing"] or self.sonarr_details["upgrade_existing"]) and not self.parts_collection:
@@ -2339,7 +2379,13 @@ class CollectionBuilder:
 
         self.do_report = not self.config.no_report and (self.details["save_report"])
         self.do_missing = not self.config.no_missing and (
-            self.details["show_missing"] or self.do_report or (self.library.Radarr and self.radarr_details["add_missing"]) or (self.library.Sonarr and self.sonarr_details["add_missing"]) or self.seerr_details["add_missing"] or self.streams
+            self.details["show_missing"]
+            or self.do_report
+            or (self.library.Radarr and self.radarr_details["add_missing"])
+            or (self.library.Sonarr and self.sonarr_details["add_missing"])
+            or self.seerr_details["add_missing"]
+            or bool(lidarr_conn and self.lidarr_details["add_missing"])
+            or self.streams
         )
         if self.build_collection or self.music_playlist_smart:
             if self.obj is not None and ((self.smart and not self.obj.smart) or (not self.smart and self.obj.smart)):
@@ -2842,7 +2888,9 @@ class CollectionBuilder:
     def _lidarr(self, method_name, method_data):
         if not self.library.Lidarr:
             raise BuilderValidationError(f"{self.Type} Error: Lidarr must be configured to use {method_name}")
-        if method_name == "lidarr_taglist":
+        if method_name == "lidarr_add_missing":
+            self.lidarr_details["add_missing"] = util.parse(self.Type, method_name, method_data, datatype="bool")
+        elif method_name == "lidarr_taglist":
             self.builders.append((method_name, util.get_list(method_data, lower=True, return_none=False)))
         elif method_name == "lidarr_all":
             self.builders.append((method_name, True))
@@ -4112,6 +4160,12 @@ class CollectionBuilder:
         elif method_name == "text":
             self.builders.append((method_name, self.config.TextFile.validate_text(method_data)))
 
+    def _trackfile(self, method_name, method_data):
+        if self.builder_level != "track":
+            raise BuilderValidationError(f"{self.Type} Error: {method_name} only supports track-level collections")
+        paths = trackfile.validate_file(method_data)
+        self.builders.append((method_name, paths[0] if len(paths) == 1 else paths))
+
     def _mdblist(self, method_name, method_data):
         if method_name == "mdblist_streaming":
             self.builders.append((method_name, self.config.MDBList.validate_mdblist_streaming(self.Type, method_data)))
@@ -4682,17 +4736,43 @@ class CollectionBuilder:
                 filtered.append((parsed_id, id_type))
         return filtered
 
+    def _list_cache_type(self, method):
+        """Name a cached builder result after the place it comes from, so only external lists are shared between libraries."""
+        if method in seerr.builders:
+            return f"{self.library.Seerr.cache_key}:{self.library.type}:{method}"
+        if not is_library_method(method) and method not in library_specific_builders:
+            return f"{self.library.type}:{method}"
+        sources = []
+        for library in self.libraries:
+            server = library.server
+            server_id = library.PlexServer.machineIdentifier if server.type_name == "plex" else server.url
+            user = [server.token, getattr(server, "profile_id", None), getattr(server, "user_id", None)]
+            service = next((getattr(library, name) for name in ("Radarr", "Sonarr", "Lidarr", "Tautulli", "Tracearr") if name.lower() in method), None)
+            connection = [getattr(service, name, None) for name in ("url", "token", "apikey", "server_id")]
+            sources.append([server.type_name, server_id, library.Plex.key, user, connection])
+        # Hashed, because it contains tokens. Rows from before the hash are never read again.
+        source = hashlib.sha256(json.dumps(sources).encode("utf-8")).hexdigest()[:16]
+        return f"{source}:{'Playlist' if self.playlist else self.library.type}:{method}"
+
+    def _is_limited_by_schedule(self, method, value):
+        """Whether this run only gets part of the result, because the builder finds its items through a library in a limited schedule mode."""
+        if method in lastfm.builders or method in ytmusic.builders:
+            # Only artists are looked up within the limit, albums and tracks are always looked up in the whole library.
+            limited = method.endswith("_top_artists") or (isinstance(value, dict) and value.get("level", "track") not in ("album", "track"))
+        else:
+            limited = is_library_method(method) or (method in tracearr.builders and method != "tracearr_watched_media")
+        return limited and any(library.has_schedule_scope for library in self.libraries)
+
     @timings.timed("gather_ids", source_arg=0)
     def gather_ids(self, method, value, target_keys=None):
         expired = None
         list_key = None
         cache_method = ""
-        if self.config.Cache and self.details["cache_builders"] and not (method in seerr.builders and not self.library.Seerr):
-            cache_method = f"{self.library.type}:{method}"
-            if method in lastfm.builders or method in ytmusic.builders:
-                cache_method = f"{self.library.PlexServer.machineIdentifier}:{self.library.name}:{cache_method}"
-            elif method in seerr.builders:
-                cache_method = f"{self.library.Seerr.cache_key}:{cache_method}"
+        # Library builders only return the target items, which must not replace or come from the whole result. Other builders ignore target_keys.
+        limited_to_targets = target_keys is not None and is_library_method(method)
+        use_cache = self.config.Cache and self.details["cache_builders"] and not limited_to_targets and not (method in seerr.builders and not self.library.Seerr)
+        if use_cache:
+            cache_method = self._list_cache_type(method)
             list_key, expired = self.config.Cache.query_list_cache(cache_method, str(value), self.details["cache_builders"])
             if list_key and expired is False:
                 logger.info(f"Builder: {method} loaded from Cache")
@@ -4750,6 +4830,8 @@ class CollectionBuilder:
                     ids = self.config.TextFile.get_text_ids(value, None, is_music=True)
                 else:
                     ids = self.config.TextFile.get_text_ids(value, self.library.is_movie if not self.playlist else None)
+            elif method in trackfile.builders:
+                ids = trackfile.get_rating_keys(value, self.library)
             elif "stevenlu" in method:
                 ids = self.config.StevenLu.get_imdb_ids(method, value)
             elif "mojo" in method:
@@ -4824,11 +4906,9 @@ class CollectionBuilder:
             else:
                 ids = []
                 logger.error(f"{self.Type} Error: {method} method not supported")
-        if self.config.Cache and self.details["cache_builders"] and ids:
+        if use_cache and ids and not self._is_limited_by_schedule(method, value):
             if list_key:
                 self.config.Cache.delete_list_ids(list_key)
-            if not cache_method:
-                cache_method = f"{self.library.type}:{method}"
             list_key = self.config.Cache.update_list_cache(cache_method, str(value), expired, self.details["cache_builders"])
             self.config.Cache.update_list_ids(list_key, ids)
         if method in seerr.builders:
@@ -4902,10 +4982,20 @@ class CollectionBuilder:
                     return True
         return False
 
+    def _fetch_scheduled_item(self, rating_key):
+        """Load an item, except when it is already known to be out of the schedule scope: then return it as cached, or None if only its key is known."""
+        cached_item = self.library.cached_items.get(rating_key)
+        if cached_item and not self.library.is_scheduled_item(cached_item[0]):
+            return cached_item[0]
+        if not cached_item and rating_key in getattr(self.library, "unscheduled_item_keys", ()):
+            return None
+        return self.library.fetch_item(rating_key)
+
     @timings.timed("filter_and_save_items")
     def filter_and_save_items(self, ids):
         total_ids = len(ids)
         items = []
+        scoped = not self.playlist and getattr(getattr(self, "library", None), "has_schedule_scope", False) is True
         music_artist_matcher = None
         music_matchers = {}
 
@@ -5158,12 +5248,16 @@ class CollectionBuilder:
                                     for rk in found_keys:
                                         try:
                                             item = self.library.fetch_item(rk)
+                                            subitems = []
                                             if self.builder_level == "episode" and _is_media_item(item, Show):
                                                 if tvdb_season is not None:
                                                     item = item.season(season=tvdb_season)
-                                                rating_keys.extend([k.ratingKey for k in self.library.cached_item_subitems(item, "episodes")])
+                                                subitems = self.library.cached_item_subitems(item, "episodes")
                                             elif self.builder_level == "season" and _is_media_item(item, Show):
-                                                rating_keys.extend([k.ratingKey for k in self.library.cached_item_subitems(item, "seasons")])
+                                                subitems = self.library.cached_item_subitems(item, "seasons")
+                                            if scoped:
+                                                self.library.remember_unscheduled_items(subitems)
+                                            rating_keys.extend([k.ratingKey for k in subitems])
                                         except Failed as e:
                                             self.add_budget_blocker(f"ID {input_data} could not be resolved")
                                             logger.error(e)
@@ -5177,8 +5271,11 @@ class CollectionBuilder:
                         if self._rating_key_is_ignored(rk):
                             continue
                         try:
-                            item = self.library.fetch_item(rk)
-                            if self.playlist and _is_media_item(item, (Show, Season)):
+                            item = self._fetch_scheduled_item(rk) if scoped else self.library.fetch_item(rk)
+                            if scoped and item is None:
+                                # Keeps the item counts below the same as if it had been loaded and dropped.
+                                items.append(None)
+                            elif self.playlist and _is_media_item(item, (Show, Season)):
                                 items.extend(self.library.cached_item_subitems(item, "episodes"))
                             elif self.builder_level == "movie" and not _is_media_item(item, Movie):
                                 logger.info(f"Item: {item} is not an Movie")
@@ -5228,6 +5325,8 @@ class CollectionBuilder:
             for i, item in enumerate(items, 1):
                 if not _is_media_item(item, (Movie, Show, Season, Episode, Artist, Album, Track)) or item.key in found_item_keys or item.ratingKey in self.filtered_keys:
                     continue
+                if scoped and not self.library.is_scheduled_item(item):
+                    continue
                 passed = self.check_filters(item, f"{(' ' * (max_length - len(str(i))))}{i}/{total}")
                 standard_filter_results[item.ratingKey] = passed
                 if passed:
@@ -5237,10 +5336,12 @@ class CollectionBuilder:
             if imdb_value_filters:
                 self._prefetch_imdb_value_filters(value_filter_items)
         for i, item in enumerate(items, 1):
+            if scoped and item is None:
+                continue
             if not _is_media_item(item, (Movie, Show, Season, Episode, Artist, Album, Track)):
                 logger.error(f"{self.Type} Error: Item: {item} is an invalid type")
                 continue
-            if not self.playlist and getattr(getattr(self, "library", None), "has_schedule_scope", False) is True and not self.library.is_scheduled_item(item):
+            if scoped and not self.library.is_scheduled_item(item):
                 continue
             if item.key not in found_item_keys:
                 if item.ratingKey in self.filtered_keys:
@@ -6170,6 +6271,26 @@ class CollectionBuilder:
             if self.do_report:
                 self.library.add_missing(self.name, report_items, False, is_music=True if level == "artist" else level)
 
+    def _add_missing_music_to_lidarr(self):
+        lidarr_conn = getattr(self.library, "Lidarr", None)
+        lidarr_details = getattr(self, "lidarr_details", None)
+        add_missing = lidarr_details.get("add_missing", False) if lidarr_details is not None else getattr(lidarr_conn, "add_missing", False)
+        if not lidarr_conn or not add_missing:
+            return
+        if getattr(self, "smart_url", None) or getattr(self, "collectionless", False) or getattr(self, "playlist", False):
+            return
+        albums = []
+        for item in getattr(self, "missing_albums", []):
+            if item.get("reason") == "ambiguous":
+                continue
+            label = " - ".join(str(item[key]) for key in ("artist", "name") if item.get(key))
+            albums.append((item.get("mbid") or None, label or None))
+        if albums:
+            try:
+                lidarr_conn.add_albums(albums)
+            except Failed as e:
+                logger.error(e)
+
     def run_missing(self):
         added_to_radarr = 0
         added_to_sonarr = 0
@@ -6329,6 +6450,7 @@ class CollectionBuilder:
                 self.library.add_missing(self.name, self.missing_parts, False)
         if self.library.is_music:
             self._report_missing_music()
+            self._add_missing_music_to_lidarr()
         if getattr(self, "seerr_details", {}).get("add_existing", False):
             existing_movies = []
             existing_shows = []
