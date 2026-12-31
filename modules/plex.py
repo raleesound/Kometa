@@ -1,3 +1,5 @@
+import fnmatch
+import glob
 import os
 import re
 import time
@@ -295,8 +297,15 @@ def base_language_code(value):
         return value
 
 
-def get_asset_image_matches(file_filter, file_name):
-    matches = [m for m in util.glob_filter(file_filter) if os.path.isfile(m) and os.path.splitext(m)[1].lower() in asset_image_extensions]
+def get_asset_image_matches(folder, file_name, listings):
+    """Find the images for ``file_name`` in ``folder``, which is only listed if ``listings`` does not have it yet."""
+    if folder not in listings:
+        try:
+            listings[folder] = os.listdir(folder)
+        except OSError:
+            return []
+    files = [os.path.join(folder, name) for name in fnmatch.filter(listings[folder], f"{glob.escape(file_name)}*.*")]
+    matches = [m for m in files if os.path.isfile(m) and os.path.splitext(m)[1].lower() in asset_image_extensions]
     exact_matches = []
     numbered_matches = []
     for match in matches:
@@ -1155,10 +1164,37 @@ class Plex(Library):
         try:
             current = self.fetchItem(key)
             if isinstance(current, (Movie, Show, Season, Episode, Artist, Album, Track)):
+                self._cache_loaded_items([current])
                 return self.reload(current)
         except (BadRequest, NotFound) as e:
             logger.trace(e)
         raise Failed(f"Plex Error: Item {item} not found")
+
+    def prefetch_items(self, rating_keys):
+        """Load the items that are not cached yet with up to 100 per request, so fetch_item() finds them. Whatever is missing afterwards is left to fetch_item()."""
+        keys = [key for key in dict.fromkeys(rating_keys) if key not in self.cached_items]
+        for i in range(0, len(keys), 100):
+            path = f"/library/metadata/{','.join(str(key) for key in keys[i : i + 100])}"
+            try:
+                with timings.tag_context("fetch_item_batch"):
+                    # Not PlexServer.fetchItems(), which gives every item the library of the first one.
+                    items = self.PlexServer.findItems(self.PlexServer.query(path), initpath=path)
+                self._cache_loaded_items([item for item in items if isinstance(item, (Movie, Show, Season, Episode, Artist, Album, Track))])
+            except Exception as e:
+                logger.trace(f"Plex batch failed, loading the items one by one: {e}")
+                return
+
+    def _cache_loaded_items(self, items):
+        """Cache items just read from /library/metadata as fully loaded, because reload() would send the same request again."""
+        loaded = set()
+        for item in items:
+            if item.ratingKey not in self.cached_items:
+                item._initpath = f"/library/metadata/{item.ratingKey}"
+                item._autoReload = False
+                self.cached_items[item.ratingKey] = (item, True)
+                loaded.add(item.ratingKey)
+        for key in [k for k in self.filter_attr_cache if k[0] in loaded]:
+            del self.filter_attr_cache[key]
 
     @PLEX_RETRY
     def fetchItem(self, data):
@@ -1396,6 +1432,7 @@ class Plex(Library):
                                 self.check_image_for_overlay(image_url, os.path.join(self.overlay_backup, "temp"), remove=True)
                             except Failed as e:
                                 logger.trace(f"Plex Error: {e}")
+                                image_url = None
                                 continue
                     else:
                         image_url = poster.key
@@ -1417,6 +1454,7 @@ class Plex(Library):
                             self.check_image_for_overlay(image_url, os.path.join(self.overlay_backup, "temp"), remove=True)
                         except Failed as e:
                             logger.trace(f"Plex Error: {e}")
+                            image_url = None
                             continue
                 else:
                     image_url = poster.key
@@ -2128,28 +2166,6 @@ class Plex(Library):
         key += f"&promotedToSharedHome={1 if (shared is None and visibility['shared']) or shared else 0}"
         self._query(key, post=True)
 
-    def _continue_watching_identifier(self, hubs):
-        """Identifier of the hidden Continue Watching row in this manage list, or None when that row is absent.
-
-        Movies use ``movie.inprogress`` (or a ``movie.inprogress.`` id when that is the only form present).
-        Shows use ``tv.ondeck``, then ``tv.inprogress`` or a ``tv.inprogress.`` id when On Deck is absent.
-        """
-        identifiers = [(elem.attrib.get("identifier") or "") for elem in hubs or []]
-
-        def exact_or_prefixed(name):
-            if name in identifiers:
-                return name
-            prefix = f"{name}."
-            return next((identifier for identifier in identifiers if identifier.startswith(prefix)), None)
-
-        if self.is_movie:
-            return exact_or_prefixed("movie.inprogress")
-        if self.is_show:
-            if "tv.ondeck" in identifiers:
-                return "tv.ondeck"
-            return exact_or_prefixed("tv.inprogress")
-        return None
-
     def sort_collection_hubs(self, hub_priorities, auto_sort_hubs, hub_config_order=None, hub_title_sorts=None):
         # Sort hub rows: prioritised (hub_priority set) first by priority then auto_sort_hubs tiebreak, then unprioritised by auto_sort_hubs. Uses raw XML (_query()) — plexapi Hub has no ratingKey.
         logger.separator("Sorting Recommendation Hubs", space=False, border=False)
@@ -2233,14 +2249,19 @@ class Plex(Library):
         sorted_hubs = prioritised + unprioritised
 
         logger.info(f"Sorting {len(sorted_hubs)} Recommendation Hub(s)")
-        # First custom hub is placed after Continue Watching when that hidden row is in the manage list. Later hubs still follow the previous custom hub, including after a failed move.
-        previous_identifier = self._continue_watching_identifier(response)
+        # Plex accepts these Continue Watching anchors even though the manage list omits the row.
+        anchor = "movie.inprogress" if self.is_movie else "tv.ondeck" if self.is_show else None
+        previous_identifier = anchor
         for h in sorted_hubs:
             try:
                 key = f"/hubs/sections/{self.Plex.key}/manage/{h['identifier']}/move"
-                if previous_identifier:
-                    key += f"?after={previous_identifier}"
-                self._query(key, put=True)
+                try:
+                    self._query(f"{key}?after={previous_identifier}" if previous_identifier else key, put=True)
+                except BadRequest:
+                    if not anchor or previous_identifier != anchor:
+                        raise
+                    logger.warning("Plex Warning: Could not place hubs after Continue Watching, moving them to the top instead")
+                    self._query(key, put=True)
                 logger.debug(f"Hub Moved: {h['title']}")
             except Exception as e:
                 logger.error(f"Plex Error: Failed to move hub '{h['title']}': {e}")
@@ -2686,6 +2707,8 @@ class Plex(Library):
         except Failed as e:
             if self.show_missing_assets:
                 logger.warning(e)
+        # Not shared with the lookup above, which can create the folder or rename files in it.
+        listings = {}
         if (isinstance(item, Show) or getattr(item, "type", None) == "show") and ((self.asset_folders and item_dir) or not self.asset_folders) and not targeted_update:
             missing_seasons = ""
             missing_episodes = ""
@@ -2693,7 +2716,7 @@ class Plex(Library):
             found_episode = False
             for season in self.query(item.seasons):
                 try:
-                    season_poster, season_background, season_logo, season_square_art, _, _ = self.find_item_assets(season, item_asset_directory=item_dir, asset_directory=asset_directory, folder_name=name)
+                    season_poster, season_background, season_logo, season_square_art, _, _ = self.find_item_assets(season, item_asset_directory=item_dir, asset_directory=asset_directory, folder_name=name, listings=listings)
                     if season_poster:
                         found_season = True
                     elif self.show_missing_season_assets and season.seasonNumber and season.seasonNumber > 0:
@@ -2708,7 +2731,7 @@ class Plex(Library):
                 for episode in self.query(season.episodes):
                     try:
                         if episode.seasonEpisode:
-                            episode_poster, episode_background, episode_logo, episode_square_art, _, _ = self.find_item_assets(episode, item_asset_directory=item_dir, asset_directory=asset_directory, folder_name=name)
+                            episode_poster, episode_background, episode_logo, episode_square_art, _, _ = self.find_item_assets(episode, item_asset_directory=item_dir, asset_directory=asset_directory, folder_name=name, listings=listings)
                             if episode_poster or episode_background or episode_logo or episode_square_art:
                                 found_episode = True
                                 has_episode_overlay = self.item_has_overlay(episode)
@@ -2726,7 +2749,7 @@ class Plex(Library):
             found_album = False
             for album in self.query(item.albums):
                 try:
-                    album_poster, album_background, _, album_square_art, _, _ = self.find_item_assets(album, item_asset_directory=item_dir, asset_directory=asset_directory, folder_name=name)
+                    album_poster, album_background, _, album_square_art, _, _ = self.find_item_assets(album, item_asset_directory=item_dir, asset_directory=asset_directory, folder_name=name, listings=listings)
                     if album_poster or album_background:
                         found_album = True
                     elif self.show_missing_season_assets:
@@ -2768,8 +2791,13 @@ class Plex(Library):
         names = ["poster", "cover", "default", "folder", "movie"] if self.asset_folders and file_name == "poster" else [file_name]
         return ", ".join(os.path.join(ad, f"{name}.*") for ad in directories for name in names)
 
-    def find_item_assets(self, item, item_asset_directory=None, asset_directory=None, folder_name=None, read_only=False):
-        """Resolve an item's asset files; ``read_only`` never creates folders or renames files and reports what a real run would use."""
+    def find_item_assets(self, item, item_asset_directory=None, asset_directory=None, folder_name=None, read_only=False, listings=None):
+        """Resolve an item's asset files; ``read_only`` never creates folders or renames files and reports what a real run would use.
+
+        Lookups that pass the same ``listings`` dict list each folder once and do not see files added in between.
+        """
+        if listings is None:
+            listings = {}
         poster = None
         background = None
         logo = None
@@ -2832,7 +2860,7 @@ class Plex(Library):
                                 item_asset_directory = os.path.abspath(matches[0])
                                 break
                 else:
-                    matches = get_asset_image_matches(os.path.join(ad, f"{file_name}*.*"), file_name)
+                    matches = get_asset_image_matches(ad, file_name, listings)
                     if len(matches) > 0:
                         item_asset_directory = ad
                 if item_asset_directory:
@@ -2866,32 +2894,32 @@ class Plex(Library):
             ]
 
         for poster_name in poster_names:
-            poster_matches = get_asset_image_matches(os.path.join(item_asset_directory, f"{poster_name}*.*"), poster_name)
+            poster_matches = get_asset_image_matches(item_asset_directory, poster_name, listings)
             if len(poster_matches) > 0:
                 poster = ImageData("asset_directory", os.path.abspath(poster_matches[0]), prefix=prefix, is_url=False)
                 break
 
         for background_name in background_names:
-            background_matches = get_asset_image_matches(os.path.join(item_asset_directory, f"{background_name}*.*"), background_name)
+            background_matches = get_asset_image_matches(item_asset_directory, background_name, listings)
             if len(background_matches) > 0:
                 background = ImageData("asset_directory", os.path.abspath(background_matches[0]), prefix=prefix, image_type="background", is_url=False)
                 break
 
         if not (isinstance(item, (Episode, Season)) or getattr(item, "type", None) in ("episode", "season")):
             for logo_name in logo_names:
-                logo_matches = get_asset_image_matches(os.path.join(item_asset_directory, f"{logo_name}*.*"), logo_name)
+                logo_matches = get_asset_image_matches(item_asset_directory, logo_name, listings)
                 if len(logo_matches) > 0:
                     logo = ImageData("asset_directory", os.path.abspath(logo_matches[0]), prefix=prefix, image_type="logo", is_url=False)
                     break
 
             for square_art_name in square_art_names:
-                square_art_matches = get_asset_image_matches(os.path.join(item_asset_directory, f"{square_art_name}*.*"), square_art_name)
+                square_art_matches = get_asset_image_matches(item_asset_directory, square_art_name, listings)
                 if len(square_art_matches) > 0:
                     square_art = ImageData("asset_directory", os.path.abspath(square_art_matches[0]), prefix=prefix, image_type="square_art", is_url=False)
                     break
 
         if is_top_level and self.asset_folders and self.dimensional_asset_rename and (not poster or not background):
-            for file in util.glob_filter(os.path.join(item_asset_directory, "*.*")):
+            for file in [os.path.join(item_asset_directory, name) for name in glob.glob("*.*", root_dir=item_asset_directory)]:
                 if file.lower().endswith((".png", ".jpg", ".jpeg", "webp")) and not re.match(r"s\d+e\d+|season\d+", os.path.basename(file).lower()):
                     try:
                         with Image.open(file) as image:

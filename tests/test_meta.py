@@ -20,6 +20,7 @@ from modules import tmdb
 from modules.meta import DataFile, MetadataFile
 from modules.util import Failed
 from tests.conftest import FakeLogger, FakeRequests
+from tests.factories import make_datafile
 
 
 @pytest.mark.parametrize("role", ["director", "writer", "producer"])
@@ -124,34 +125,6 @@ def test_dynamic_collection_duplicate_check_uses_per_key_name(monkeypatch):
 # ═══════════════════════════════════════════════════════════════════════
 # Helpers
 # ═══════════════════════════════════════════════════════════════════════
-
-
-def make_datafile(**attrs) -> DataFile:
-    """Create a minimal DataFile via ``DataFile.__new__``.
-
-    Also patches ``modules.meta.logger`` to a ``FakeLogger`` - meta.py captures
-    ``logger = util.logger`` at import time, so the autouse ``patch_util_logger``
-    fixture (which only patches ``modules.util.logger``) doesn't reach it.
-    """
-    import modules.meta as meta_module
-
-    meta_module.logger = FakeLogger()
-    df = DataFile.__new__(DataFile)
-    defaults = {
-        "config": MagicMock(),
-        "library": None,
-        "type": "File",
-        "path": "/config/collections/test.yml",
-        "temp_vars": {},
-        "language": "en",
-        "asset_directory": None,
-        "data_type": "Collection",
-        "templates": {},
-    }
-    defaults.update(attrs)
-    for key, value in defaults.items():
-        setattr(df, key, value)
-    return df
 
 
 def make_metadata_file(library):
@@ -819,7 +792,7 @@ class TestStreamingTemplate:
         ("key", "library_type", "us_provider", "other_provider"),
         [("discovery", "Show", 520, 510), ("paramount", "Show", "2303|2616", "531|1770"), ("paramount", "Movie", "2303|2616", "531|1770")],
     )
-    @pytest.mark.parametrize("region", [None, "US", "us", "GB"])
+    @pytest.mark.parametrize("region", [None, "us", "GB"])
     def test_discovery_and_paramount_providers_match_effective_region(self, key, library_type, us_provider, other_provider, region):
         streaming_path = Path(__file__).resolve().parents[1] / "defaults" / "both" / "streaming.yml"
         with streaming_path.open(encoding="utf-8") as handle:

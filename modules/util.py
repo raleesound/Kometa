@@ -202,6 +202,10 @@ class ImageNotFound(Failed):
     """The image URL returned HTTP 404."""
 
 
+class PosterHasOverlay(Failed):
+    """A downloaded poster already carries Kometa's overlay marker, so it can't be used as an original."""
+
+
 class NoValueFound(Failed):
     pass
 
@@ -1019,6 +1023,8 @@ def schedule_check(attribute, data, current_time, run_hour, is_all=False, object
                 schedule_str += schedule_check(attribute, match.group(1), current_time, run_hour, is_all=True, object_exists=object_exists)
                 all_check += 1
             except NotScheduled as e:
+                if isinstance(e, NotScheduledRange):
+                    range_collection = True
                 schedule_str += str(e)
                 continue
         elif run_time.startswith(("day", "daily")):
@@ -1145,7 +1151,6 @@ def schedule_check(attribute, data, current_time, run_hour, is_all=False, object
                     check = (month_check, day_check)
                     start = (month_start, day_start)
                     end = (month_end, day_end)
-                    range_collection = True
                     if start == end:
                         ranges.append(f"{pretty_months[month_start]} {num2words(day_start, to='ordinal_num')}")
                         if check == start:
@@ -1162,6 +1167,8 @@ def schedule_check(attribute, data, current_time, run_hour, is_all=False, object
                     schedule_str += f"\nScheduled {' or '.join(ranges)}"
                 if range_pass:
                     all_check += 1
+                elif ranges:
+                    range_collection = True
         else:
             logger.error(f"Schedule Error: {display}")
     if is_all:

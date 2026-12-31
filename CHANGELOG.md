@@ -98,7 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A movie whose cached TMDb collection was deleted on TMDb no longer logs a TMDb error on every run. Kometa removes those cached movie rows and logs a warning, so the next run loads the movie from TMDb again. A collection id written in the config still fails if it is missing on TMDb. #4063
 - An unrecognized TZ, such as US/Eastern when the system zone data does not include it, now logs one warning and the schedule stays on UTC. Before, KOMETA_TIMES ran on UTC with no log line. A zone the system can resolve is left as it is. (#4058)
 - The `imdb_keyword` filter now compares `minimum_percentage` as a percentage, accepts the `minimum_*` options one at a time, and works with `.regex`.
-- Sorting recommendation hubs now leaves Plex's hidden Continue Watching row first on Movies and TV Shows. Before, the first moved collection was placed above Continue Watching. (#4051)
+- Sorting recommendation hubs now keeps collections below Plex's Continue Watching row on Movies and TV Shows. Before, the first moved collection could be placed above it. (#4051)
 - Music smart_url values with a multi-digit Plex type, such as a track collection (type=10), now keep that type. Before, Kometa read only the first digit, so the collection was created as a movie (type=1). (#4050)
 - Prevent Plex account lookups from changing the server's advertised capabilities and version, which could hide it from clients when a server token was used.
 - Fix Plex resolution filters rejecting numeric resolutions such as 480p, 720p, and 1080p, and resolution exclusions keeping those items. Compare Plex resolution keys consistently while preserving regex matching.
@@ -147,7 +147,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Skip the existing-collection lookup for overlay definitions, which never build a collection; a missed title search fell back to listing every collection in the library once per overlay.
 
 - Limit overlay gathering in `diff` schedule runs to the newly seen items (and, in show libraries, their seasons and episodes) instead of searching the whole library for every overlay, and skip overlays when nothing is new.
-- Limit overlay gathering on Plex libraries in the `added(...)`, `index(...)` and `items(tmdb|tvdb|imdb:...)` schedule modes the same way as `diff`, so a run with a few items in scope no longer reloads every matching item in the library, and skip overlays when nothing is in scope. #3889
+- Limit overlay gathering on Plex libraries in the `added(...)`, `index(...)` and `items(tmdb|tvdb|imdb:...)` schedule modes the same way as `diff`, so a run with a few items in scope no longer reloads every matching item in the library, and skip overlays when nothing is in scope. These modes and `diff` also work on Jellyfin, Emby and Silo, and leave the overlays on items outside the scope alone. #3889
 - An invalid schedule with the `.not` modifier, such as `weekly.not(mnday)`, no longer counts as scheduled. It logs the same error as before and does not run, like an invalid schedule without `.not`. A collection with such a schedule and `delete_not_scheduled: true` is now deleted, because it counts as not scheduled.
 
 - Recognize TVDb, TMDb and IMDb identifiers embedded in Plex NFO Series agent GUIDs when mapping TV and anime libraries. #3879
@@ -186,6 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the IMDb option of library operations, IMDb overlay ratings and IMDb rating filters on Jellyfin, Emby and Silo libraries, which stopped the library with `no attribute 'prefetch_imdb'`. #3925
 - Reject overlays that use the retired `<<trakt_rating>>` or `<<trakt_user_rating>>` text variables with the Trakt-removal message when the overlay file loads, instead of a "Trakt is not configured" or "No Trakt rating found" error for each item.
 - Report the Trakt-removal message for the retired `trakt_watched`, `trakt_collected`, and `trakt_recommended` builder aliases, like the other retired Trakt builders.
+- `--ignore-schedules` no longer overrides a missed `range(...)` inside `all[...]`, such as `all[non_existing, range(10/05-10/31)]`. This covers the `schedule` of a collection and of a collection, metadata or overlay file entry, and `schedule_overlays`. A range on its own was already respected.
 - Stop `cache_builders` from reusing the result of another library or of a run limited to some items. Before, a second library could get the items of the first one with AniDB, AniList, MyAnimeList, library, Tautulli, Tracearr, Radarr, Sonarr, Lidarr and music chart builders, and a limited run, such as `diff`, could make the next full run remove the other items from a synced collection. These results are now saved for each library and its connection, and are loaded again once after the update. Lists that do not depend on a library, such as TMDb and IMDb lists, are still loaded once for all libraries of the same type. #4105
 - A library running in a schedule mode with no items in scope, such as `diff` when nothing is new, no longer reports `Plex Error: No Items found in Plex` as a warning or error for builders like `plex_all`. Kometa logs `No items in scope for schedule mode diff` instead. An empty library on a full run still reports the error. #3982
 - Stop Kometa from waiting out MDBList's daily API limit. Once the limit is used up, MDBList sends a Retry-After of many hours, and Kometa slept through it in the middle of a run. It now stops the MDBList lookups for the rest of the run instead, as it already did for the other limit messages.
@@ -199,10 +200,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Performance
 
 - Overlay runs on Plex TV and music libraries now fetch each show or artist once when they sort items and look up assets and ratings. Before, they fetched it again for every episode, season and album. #4095
+- Load seasons, episodes, albums and tracks from Plex with fewer requests. Kometa now requests an item once instead of twice when it first needs it, and up to 100 items at a time when a collection, overlay or playlist needs them. Movies, shows and artists are loaded as before.
 - When Kometa Utilities cannot supply IMDb genres, Kometa reads the title.basics download directly instead of unpacking the whole catalog into memory. TV episodes are skipped. A library operations pass keeps only that library's titles and releases them when the pass finishes. (#4059)
 - When Kometa Utilities cannot supply IMDb episode ratings, Kometa reads the title.episode download directly and keeps only the library's shows, instead of loading every IMDb episode into memory. On the full dataset this lowers peak memory from about 3 GB to about 130 MB for a library of 5,000 shows. A show missing from the library's IMDb ids causes one read that keeps every rated episode, about 310 MB.
 - Kometa now skips loading the whole Radarr or Sonarr library when its cache shows that every item to add was already added. With `ignore_cache` or without a cache, it still loads the library every time. #4097
+- Load a TMDb or IMDb list only once when several libraries use it in the same run. Kometa loads it again after it has written to an external list. #4113
 - Library runs with a schedule `mode` other than `full` now skip items that are known to be out of scope instead of loading each of them from Plex first. Playlists and full runs are unchanged. #4096
+- Find local artwork faster: Kometa now reads an asset folder once for each item, instead of again for every possible file name, and with `assets_for_all` only once for all seasons and episodes of a show. Large asset folders benefit most. #4114
+- Reuse the items Kometa already read when it sorts or updates an unchanged Plex collection, instead of reading them again. A slow background read can also no longer make `sync_mode: sync` remove items that the same run just added. #4115
 
 ### Docs
 

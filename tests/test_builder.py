@@ -9,17 +9,22 @@ from __future__ import annotations
 
 import contextlib
 import random
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock
+from xml.etree import ElementTree
 
 import pytest
-from plexapi.exceptions import NotFound
+from plexapi.collection import Collection
+from plexapi.exceptions import BadRequest, NotFound
 
 import modules.builder as builder_module
 from modules.builder import CollectionBuilder, _items_to_move, custom_sort_builders, parts_collection_valid, playlist_attributes
 from modules.util import Failed, ServiceError
 from tests.conftest import FakeLogger
-from tests.factories import make_builder
+from tests.factories import make_builder, make_library_builder, make_plex
 
 # ═══════════════════════════════════════════════════════════════════════
 # Shared fakes
@@ -37,6 +42,15 @@ def test_silo_separator_skipped_before_template_expansion(templates, monkeypatch
     with pytest.raises(NotScheduled, match="Silo does not support collection separators"):
         CollectionBuilder(MagicMock(), metadata, "Genre Collections", {"template": templates}, library=library)
     metadata.apply_template.assert_not_called()
+
+
+def test_blank_template_is_a_builder_error(monkeypatch):
+    from modules.util import BuilderValidationError
+
+    monkeypatch.setattr(builder_module, "logger", FakeLogger())
+    library = SimpleNamespace(name="Movies")
+    with pytest.raises(BuilderValidationError, match="'template' attribute is blank"):
+        CollectionBuilder(MagicMock(), MagicMock(), "Test", {"template": None}, library=library)
 
 
 @pytest.mark.parametrize("kind", ["jellyfin", "emby"])
@@ -215,7 +229,7 @@ def test_list_export_rejects_invalid_options(data):
 def test_list_export_syncs_empty_builder_results(source, monkeypatch):
     logs = FakeLogger()
     monkeypatch.setattr(builder_module, "logger", logs)
-    config = SimpleNamespace(MDBList=MagicMock(), FlickList=MagicMock(), WeTrakr=MagicMock(), TMDb=MagicMock(), Floppy=MagicMock(), Convert=MagicMock())
+    config = SimpleNamespace(MDBList=MagicMock(), FlickList=MagicMock(), WeTrakr=MagicMock(), TMDb=MagicMock(), Floppy=MagicMock(), Convert=MagicMock(), forget_lists=MagicMock())
     builder = make_builder(config=config, list_export={"source": source, "name": "My List", "mode": "sync"}, found_items=[])
 
     builder.export_list()
@@ -235,7 +249,7 @@ def test_list_export_uses_builder_results_instead_of_existing_collection_items(m
     found.ratingKey = 101
     stale = movie_type()
     stale.ratingKey = 202
-    config = SimpleNamespace(MDBList=MagicMock())
+    config = SimpleNamespace(MDBList=MagicMock(), forget_lists=MagicMock())
     library = SimpleNamespace(movie_rating_key_map={101: 550, 202: 660})
     builder = make_builder(config=config, libraries=[library], found_items=[found], items=[stale], list_export={"source": "mdblist", "name": "My List", "mode": "sync"})
 
@@ -3621,6 +3635,181 @@ class TestResolveRemoveItemMap:
 
 
 # ═══════════════════════════════════════════════════════════════════════
+# Reads of an existing collection's items during one run
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class FakeCollectionServer:
+    """Answers PlexAPI's requests for one collection and counts how often its items are read."""
+
+    _baseurl = "http://plex"
+    _token = "token"
+
+    def __init__(self, members, rating_key=50):
+        self.members = list(members)
+        self.rating_key = rating_key
+        self.changed = threading.Event()
+        self.order = 0
+        self.reads = 0
+        self.background_read = None
+
+    def query(self, key, *args, **kwargs):
+        if "/children" not in key:
+            return ElementTree.fromstring(
+                f'<MediaContainer size="1"><Directory ratingKey="{self.rating_key}" key="/library/collections/{self.rating_key}/children" type="collection" title="Picks" collectionSort="{self.order}" childCount="{len(self.members)}"/></MediaContainer>'
+            )
+        self.reads += 1
+        if self.background_read is not None and threading.current_thread() is not threading.main_thread():
+            self.background_read()
+        videos = "".join(f'<Video ratingKey="{member}" key="/library/metadata/{member}" type="movie" title="Movie {member}" year="2000"/>' for member in self.members)
+        return ElementTree.fromstring(f'<MediaContainer size="{len(self.members)}" totalSize="{len(self.members)}">{videos}</MediaContainer>')
+
+    def collection(self):
+        return Collection(self, self.query(f"/library/collections/{self.rating_key}")[0], "/library/sections/1/all")
+
+
+class TestCollectionItemsAreReadOnce:
+    @pytest.fixture(autouse=True)
+    def _logger(self, monkeypatch):
+        monkeypatch.setattr(builder_module, "logger", FakeLogger())
+
+    def _run(self, server, found, sync=False, thread_pool=None, library_methods=None, **data):
+        """Take an existing collection through the steps of a run that touch its items, up to the point where item details and sorting use them."""
+
+        def alter(items, *_args, add=True, **_kwargs):
+            keys = [item.ratingKey for item in items]
+            server.members = server.members + keys if add else [key for key in server.members if key not in keys]
+            server.changed.set()
+
+        def reorder(_collection, order):
+            server.order = {"release": 0, "alpha": 1}[order]
+            server.members.sort()
+
+        plex = make_plex()
+        library = MagicMock(is_movie=True, is_show=False, is_music=False, type="Movie", mass_collection_mode=None, minimum_items=1, sync_mode="append", default_collection_order=None, collection_images={})
+        library.split.side_effect = lambda key: (key, "", key)
+        library.get_collection.side_effect = lambda *_args, **_kwargs: server.collection()
+        library.get_collection_items = plex.get_collection_items
+        library.get_collection_name_and_items = plex.get_collection_name_and_items
+        library.item_reload = plex.item_reload
+        library.alter_collection.side_effect = alter
+        library.collection_order_query.side_effect = reorder
+        library.edit_tags.return_value = ""
+        library.find_item_assets.return_value = (None, None, None, None, None, None)
+        library.pick_image.return_value = None
+        del library.update_collection_details
+        library.configure_mock(**(library_methods or {}))
+        config = MagicMock(no_report=True, no_missing=True, thread_pool=thread_pool, general={"threading": {"prefetch_collection_children": True}})
+        builder = CollectionBuilder(config, MagicMock(path="config/Movies.yml"), "Picks", {"library_all": True, "sync_mode": "sync" if sync else "append", **data}, library=library)
+
+        builder.found_items = [SimpleNamespace(ratingKey=key, key=f"/library/metadata/{key}", title=f"Movie {key}") for key in found]
+        if found:
+            builder.add_to_collection()
+            if sync:
+                builder.sync_collection()
+        else:
+            assert builder.obj  # kometa.py asks this if nothing was found, and PlexAPI answers it by reading the items
+        builder.load_collection()
+        builder.update_details()
+        builder.load_collection_items()
+        return builder
+
+    @staticmethod
+    def _keys(builder):
+        return [item.ratingKey for item in builder.items]
+
+    @pytest.mark.parametrize("sync", [True, False])
+    @pytest.mark.parametrize("found", [[1, 2, 3], []])
+    def test_an_unchanged_collection_is_read_once(self, sync, found):
+        server = FakeCollectionServer([3, 1, 2])
+
+        builder = self._run(server, found, sync=sync, collection_order="release")
+
+        assert self._keys(builder) == [3, 1, 2]
+        assert server.reads == 1
+
+    def test_a_background_read_that_is_still_running_is_waited_for(self):
+        server = FakeCollectionServer([3, 1, 2])
+        server.background_read = lambda: time.sleep(0.1)
+
+        with ThreadPoolExecutor(1) as thread_pool:
+            builder = self._run(server, found=[1, 2, 3], sync=True, thread_pool=thread_pool)
+
+        assert self._keys(builder) == [3, 1, 2]
+        assert server.reads == 1
+
+    def test_items_added_during_a_slow_background_read_are_not_removed_again(self, monkeypatch):
+        server = FakeCollectionServer([3, 1, 2])
+        # The background read only goes on once the builder waits for it or has already changed the collection.
+        server.background_read = lambda: server.changed.wait(10)
+        monkeypatch.setattr(builder_module, "wait", lambda futures: (server.changed.set(), wait(futures)), raising=False)
+
+        with ThreadPoolExecutor(1) as thread_pool:
+            self._run(server, found=[4, 5], sync=True, thread_pool=thread_pool)
+
+        assert server.members == [4, 5]
+
+    def test_items_of_another_collection_with_the_same_name_are_not_used(self):
+        server, other = FakeCollectionServer([3, 1, 2]), FakeCollectionServer([1, 2], rating_key=60)
+        get_collection = MagicMock(side_effect=[server.collection(), other.collection()])
+
+        builder = self._run(server, found=[1, 2, 3], library_methods={"get_collection": get_collection})
+
+        assert builder.obj.ratingKey == 60
+        assert self._keys(builder) == [1, 2]
+
+    def test_a_failed_background_read_still_fails_the_collection(self):
+        server = FakeCollectionServer([3, 1, 2])
+        server.background_read = MagicMock(side_effect=BadRequest("background read"))
+
+        with ThreadPoolExecutor(1) as thread_pool, pytest.raises(BadRequest, match="background read"):
+            self._run(server, found=[1, 2, 3], sync=True, thread_pool=thread_pool)
+
+        assert server.members == [3, 1, 2]
+
+    @pytest.mark.parametrize(
+        ("sync", "found", "expected"),
+        [
+            (False, [1, 2, 3, 4], [3, 1, 2, 4]),
+            (True, [1, 2, 3, 4], [3, 1, 2, 4]),
+            (True, [1, 2], [1, 2]),
+            (True, [2, 3, 4], [3, 2, 4]),
+        ],
+    )
+    def test_items_added_or_removed_by_this_run_are_seen(self, sync, found, expected):
+        server = FakeCollectionServer([3, 1, 2])
+
+        assert self._keys(self._run(server, found, sync=sync)) == expected
+
+    @pytest.mark.parametrize("sync", [True, False])
+    def test_a_changed_collection_order_is_seen(self, sync):
+        server = FakeCollectionServer([3, 1, 2])
+
+        assert self._keys(self._run(server, found=[1, 2, 3], sync=sync, collection_order="alpha")) == [1, 2, 3]
+
+    def test_a_list_sync_sees_the_order_after_sorting(self):
+        server = FakeCollectionServer([3, 1, 2])
+        builder = self._run(server, found=[1, 2, 3])
+
+        server.members = [1, 2, 3]
+        builder.sync_flicklist_list()
+
+        assert self._keys(builder) == [1, 2, 3]
+
+    def test_other_media_servers_are_asked_with_the_current_collection(self):
+        collections = [SimpleNamespace(title="Picks", ratingKey=str(number), smart=False, childCount=1, collectionSort=0, summary="", titleSort="Picks", contentRating=None, reload=lambda **_kwargs: None) for number in (1, 2)]
+        lookups = iter(collections)
+        members = {"1": [SimpleNamespace(ratingKey=1)], "2": [SimpleNamespace(ratingKey=1), SimpleNamespace(ratingKey=2)]}
+        library_methods = {
+            "get_collection": lambda *_args, **_kwargs: next(lookups),
+            "get_collection_items": lambda collection, _smart_label: members[collection.ratingKey],
+            "get_collection_name_and_items": lambda collection, _smart_label: (collection.title, members[collection.ratingKey]),
+        }
+
+        assert self._keys(self._run(FakeCollectionServer([]), found=[1], library_methods=library_methods)) == [1, 2]
+
+
+# ═══════════════════════════════════════════════════════════════════════
 # _collection_child_count (None childCount on blank/separator collections)
 # ═══════════════════════════════════════════════════════════════════════
 
@@ -4192,10 +4381,7 @@ def test_arr_add_missing_is_unchanged_when_the_service_is_configured(monkeypatch
 def test_native_overlay_resolution_search_uses_builder_level(kind, level, wrapped):
     from modules.mediabrowser import MediaBrowserClient, MediaBrowserItem
     from modules.silo import SiloClient, SiloItem
-    from tests.test_mediabrowser import _library as browser_library
-    from tests.test_mediabrowser import _server as browser_server
-    from tests.test_silo import _library as silo_library
-    from tests.test_silo import _server as silo_server
+    from tests.server_fakes import browser_library, browser_server, silo_library, silo_server
 
     if kind == "silo":
         library = silo_library(SiloClient(silo_server()), is_movie=False, is_show=True, type="Show")
@@ -4220,27 +4406,7 @@ def test_native_overlay_resolution_search_uses_builder_level(kind, level, wrappe
 
 
 class TestDeprecatedBuilderNames:
-    @staticmethod
-    def build(monkeypatch, data, config=None, path="config/Movies.yml", template=None, is_show=False):
-        library = MagicMock()
-        library.is_movie, library.is_show, library.is_music = not is_show, is_show, False
-        library.type = "Show" if is_show else "Movie"
-        library.mass_collection_mode = None
-        library.minimum_items = 1
-        library.collection_order = "release"
-        library.sync_mode = "sync"
-        library.default_collection_order = None
-        library.split.side_effect = lambda key: (key, "", key)
-        if config is None:
-            config = MagicMock()
-            config.no_report = True
-            config.no_missing = True
-            config.deprecated_builder_warnings = set()
-        monkeypatch.setattr(CollectionBuilder, "build_filter", lambda *args, **kwargs: (1, "Search", "?genre=1"))
-        metadata = MagicMock()
-        metadata.path = path
-        metadata.apply_template.return_value = template or {}
-        return CollectionBuilder(config, metadata, "Picks", data, library=library)
+    build = staticmethod(make_library_builder)
 
     @pytest.mark.parametrize(
         "old, new, value, expected",

@@ -110,6 +110,7 @@ check_paths = true
 [project.markdown_extensions.kometa_docs]
 
 [project.markdown_extensions."pymdownx.superfences"]
+custom_fences = [{ name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" }]
 
 [project.markdown_extensions."pymdownx.tabbed"]
 alternate_style = true
@@ -138,6 +139,7 @@ Home = "index.md"
 [[project.nav]]
 "Get Started" = [
     { "Installation" =  "kometa/install/index.md" },
+    { "Upgrading to 3.0" = "kometa/install/upgrading.md" },
     { "Commands and environment variables" = "kometa/environmental.md" },
     { "Understanding your config and files" = "kometa/install/files.md" },
     { "YAML basics" = "kometa/yaml.md" },

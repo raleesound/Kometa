@@ -4,12 +4,14 @@ import json
 import os
 import re
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from datetime import datetime, timedelta
+from functools import wraps
 
 from arrapi import ArrException
 from dateutil.relativedelta import relativedelta
 from plexapi.audio import Album, Artist, Track
+from plexapi.collection import Collection
 from plexapi.exceptions import BadRequest, NotFound
 from plexapi.video import Episode, Movie, Season, Show
 from tmdbapis import TMDbException
@@ -224,6 +226,19 @@ def _service_lock_key(method):
     if "listrr" in method:
         return "listrr"
     return "other"
+
+
+def _writes_list(func):
+    """Forget the loaded TMDb and IMDb lists after func, even if it failed halfway: Kometa may have changed one of them, or a list that feeds one."""
+
+    @wraps(func)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return func(self, *args, **kwargs)
+        finally:
+            self.config.forget_lists()
+
+    return wrapper
 
 
 def prefetch_gather_ids(config, builder):
@@ -1233,6 +1248,8 @@ class CollectionBuilder:
             logger.separator("Building Definition From Templates", space=False, border=False)
             logger.debug("")
             named_templates = []
+            if self.data[methods["template"]] is None:
+                raise BuilderValidationError(f"{self.Type} Error: 'template' attribute is blank")
             for original_variables in util.get_list(self.data[methods["template"]], split=False):
                 if not isinstance(original_variables, dict):
                     raise BuilderValidationError(f"{self.Type} Error: 'template' attribute is not a dictionary")
@@ -1678,6 +1695,8 @@ class CollectionBuilder:
         self.notification_additions = []
         self.notification_removals = []
         self.items = []
+        # The existing Plex collection, until this run changes its items or their order. PlexAPI keeps the items that were read through it.
+        self.unchanged_obj = None
         self._remove_item_map = {}
         self.schedule = ""
         self.beginning_count = 0
@@ -2409,6 +2428,8 @@ class CollectionBuilder:
                     self.beginning_count = len(self.library.fetchItems(check_url)) if check_url else 0
             if self.obj is not None:
                 self.exists = True
+                if isinstance(self.obj, Collection) and not self.smart:
+                    self.unchanged_obj = self.obj
                 if (self.sync or self.playlist) and not self.music_playlist_smart:
                     self._remove_item_map = self._resolve_remove_item_map()
                 if not self.smart and not self.music_playlist_smart:
@@ -5009,6 +5030,10 @@ class CollectionBuilder:
             logger.debug(f"{total_ids} IDs Found")
             logger.trace(f"IDs: {ids}")
             logger.debug("")
+            prefetch_items = getattr(getattr(self, "library", None), "prefetch_items", None)
+            if callable(prefetch_items):
+                unscheduled = self.library.unscheduled_item_keys if scoped else ()
+                prefetch_items([int(rk) for rk, id_type in ids if id_type == "ratingKey" and str(rk).isdecimal() and int(rk) not in unscheduled and not self._rating_key_is_ignored(rk)])
             for i, input_data in enumerate(ids, 1):
                 try:
                     input_id, id_type = input_data
@@ -5938,6 +5963,9 @@ class CollectionBuilder:
         logger.info("")
         logger.separator(f"Adding to {self.name} {self.Type}", space=False, border=False)
         logger.info("")
+        if isinstance(self._remove_item_map, Future):
+            # A background read that ends after items were added below would make sync_collection() remove them again. PlexAPI also keeps what it read.
+            wait([self._remove_item_map])
         name, collection_items = self.library.get_collection_name_and_items(self.obj if self.obj is not None else self.name, self.smart_label_collection)
         collection_item_keys = {ci.ratingKey for ci in collection_items}
         total = self.limit if self.limit and len(self.found_items) > self.limit else len(self.found_items)
@@ -5969,6 +5997,7 @@ class CollectionBuilder:
         elif self.playlist and items_added:
             self.obj.addItems(items_added)  # type: ignore[union-attr]
         elif items_added:
+            self.unchanged_obj = None
             self.library.alter_collection(items_added, name, smart_label_collection=self.smart_label_collection)
         if self.do_report and items_added:
             self.library.add_additions(
@@ -6004,6 +6033,7 @@ class CollectionBuilder:
                 self.library.item_reload(self.obj)
                 self.obj.removeItems(items_removed)  # type: ignore[union-attr]
             elif items_removed:
+                self.unchanged_obj = None
                 self.library.alter_collection(items_removed, self.name, smart_label_collection=self.smart_label_collection, add=False)
             if self.do_report and items_removed:
                 self.library.add_removed(
@@ -6678,7 +6708,8 @@ class CollectionBuilder:
         if self.music_playlist_smart:
             self.items = []
         elif self.build_collection and self.obj is not None:
-            self.items = self.library.get_collection_items(self.obj, self.smart_label_collection)
+            self.items = self.library.get_collection_items(self.obj if self.unchanged_obj is None else self.unchanged_obj, self.smart_label_collection)
+            self.unchanged_obj = None
         elif not self.build_collection:
             logger.info("")
             logger.separator(f"Items Found for {self.name} {self.Type}", space=False, border=False)
@@ -7060,6 +7091,8 @@ class CollectionBuilder:
             except Failed:
                 raise Failed(f"{self.Type} Error: Label: {self.name} was not added to any items in the Library")
         self.obj = self.library.get_playlist(self.name) if self.playlist else self.library.get_collection(self.name, force_search=True)
+        if self.unchanged_obj is not None and self.unchanged_obj.ratingKey != self.obj.ratingKey:
+            self.unchanged_obj = None  # Another collection with the same name
         if not self.exists:
             self.created = True
 
@@ -7211,6 +7244,7 @@ class CollectionBuilder:
 
             if "collection_order" in self.details:
                 if int(self.obj.collectionSort) not in plex.collection_order_keys or plex.collection_order_keys[int(self.obj.collectionSort)] != self.details["collection_order"]:  # type: ignore[union-attr]
+                    self.unchanged_obj = None
                     if self.library.collection_order_query(self.obj, self.details["collection_order"]) is not False:
                         logger.info(f"Collection Order | {self.details['collection_order']}")
                         advance_update = True
@@ -7393,6 +7427,7 @@ class CollectionBuilder:
             current_ids.extend([({"tvdb": ms}, "show") for ms in self.missing_shows])
         return current_ids
 
+    @_writes_list
     def sync_flicklist_list(self):
         logger.info("")
         logger.separator(f"Syncing {self.name} {self.Type} to FlickList List {self.sync_to_flicklist_list}", space=False, border=False)
@@ -7402,6 +7437,7 @@ class CollectionBuilder:
         self.load_collection_items()
         self.config.FlickList.sync_list(self.config.Convert, self.sync_to_flicklist_list, self._tracker_sync_ids("FlickList", self.sync_missing_to_flicklist_list))
 
+    @_writes_list
     def sync_wetrakr_list(self):
         logger.info("")
         logger.separator(f"Syncing {self.name} {self.Type} to WeTrakr List {self.sync_to_wetrakr_list}", space=False, border=False)
@@ -7411,6 +7447,7 @@ class CollectionBuilder:
         self.load_collection_items()
         self.config.WeTrakr.sync_list(self.config.Convert, self.sync_to_wetrakr_list, self._tracker_sync_ids("WeTrakr", self.sync_missing_to_wetrakr_list))
 
+    @_writes_list
     def sync_mdb_list(self):
         if not self.sync_to_mdb_list:
             return
@@ -7443,6 +7480,7 @@ class CollectionBuilder:
                     break
         self.config.MDBList.sync_list(self.sync_to_mdb_list["name"], current_ids, self.sync_to_mdb_list["mode"])
 
+    @_writes_list
     def export_list(self):
         """Export the successfully gathered builder results, even when the result is empty."""
         if self.list_export is None:

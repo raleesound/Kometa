@@ -245,7 +245,7 @@ mass_rating_options = {
     **SILO_SOURCES,
     **BROWSER_SOURCES,
 }
-reset_overlay_options = {"tmdb": "Reset to TMDb poster", "plex": "Reset to Plex Poster"}
+reset_overlay_options = {"tmdb": "Use the TMDb poster", "server": "Use a poster offered by the library's media server", "plex": "Alias of server"}
 library_operations = {
     "assets_for_all": "bool",
     "assets_for_all_collections": "bool",
@@ -288,6 +288,23 @@ library_operations = {
     "content_rating_mapper": "dict",
     "plex_bulk_edit_batch_size": "int",
 }
+
+
+def overlay_poster_sources(attribute, value):
+    """Validate a ``reset_overlays`` style attribute, returning its sources in order or None if none are valid."""
+    options = "".join(f"\n    {option} ({description})" for option, description in reset_overlay_options.items())
+    sources = []
+    for option in value if isinstance(value, list) else [value]:
+        if option and option in reset_overlay_options:
+            # Every library adapter reads "plex" as its own media server.
+            source = "plex" if option == "server" else option
+            if source not in sources:
+                sources.append(source)
+        else:
+            logger.error(f"Config Error: {attribute} attribute {option} invalid. Options: {options}")
+    if not sources:
+        logger.error(f"Config Error: No proper {attribute} option found. {value}. Options: {options}")
+    return sources or None
 
 
 def parse_remove_tags(operation, value):
@@ -489,7 +506,7 @@ class ConfigFile:
 
                     def hooks(hook_attr):
                         if hook_attr in self.data["libraries"][library]["webhooks"]:
-                            changes.extend([w for w in util.get_list(self.data["libraries"][library]["webhooks"].pop(hook_attr), split=False) if w not in changes])
+                            changes.extend([w for w in util.get_list(self.data["libraries"][library]["webhooks"].pop(hook_attr), split=False, return_none=False) if w not in changes])
 
                     hooks("collection_creation")
                     hooks("collection_addition")
@@ -2348,6 +2365,7 @@ class ConfigFile:
                 params["remove_overlays"] = False
                 params["reapply_overlays"] = False
                 params["reset_overlays"] = None
+                params["replace_overlaid_posters"] = None
                 if lib and "overlay_files" in lib:
                     try:
                         logger.info("")
@@ -2382,24 +2400,9 @@ class ConfigFile:
                     if "reset_overlays" in lib or "reset_overlay" in lib:
                         attr = f"reset_overlay{'s' if 'reset_overlays' in lib else ''}"
                         old_reset = lib[attr]
-                    if old_reset is not None:
-                        reset_options = old_reset if isinstance(old_reset, list) else [old_reset]
-                        final_list = []
-                        for reset_option in reset_options:
-                            if reset_option and reset_option in reset_overlay_options:
-                                final_list.append(reset_option)
-                            else:
-                                final_text = f"Config Error: reset_overlays attribute {reset_option} invalid. Options: "
-                                for option, description in reset_overlay_options.items():
-                                    final_text = f"{final_text}\n    {option} ({description})"
-                                logger.error(final_text)
-                        if final_list:
-                            params["reset_overlays"] = final_list
-                        else:
-                            final_text = f"Config Error: No proper reset_overlays option found. {old_reset}. Options: "
-                            for option, description in reset_overlay_options.items():
-                                final_text = f"{final_text}\n    {option} ({description})"
-                            logger.error(final_text)
+                    for attribute, value in (("reset_overlays", old_reset), ("replace_overlaid_posters", lib.get("replace_overlaid_posters"))):
+                        if value is not None:
+                            params[attribute] = overlay_poster_sources(attribute, value)
                     if "schedule_overlays" in lib or "schedule_overlay" in lib:
                         attr = f"schedule_overlay{'s' if 'schedule_overlays' in lib else ''}"
                         old_schedule = lib[attr]
@@ -3054,6 +3057,12 @@ class ConfigFile:
                     lock = threading.Lock()
                     self.service_locks[key] = lock
         return lock
+
+    def forget_lists(self):
+        """Make the next use of a TMDb or IMDb list load it again. New dicts instead of clear(), so a load still running in a background thread can't leave its outdated result behind."""
+        if self.TMDb:
+            self.TMDb.loaded_lists = {}
+        self.IMDb.loaded_lists = {}
 
     def thread_map(self, items, fn):
         """Run fn(item) for each item, in parallel on self.thread_pool if threading is enabled, sequentially otherwise. Returns results in input order; raises the first exception in input order once every item has finished."""
